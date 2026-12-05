@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static checks for the Hongshu official website; no third-party dependencies."""
+"""Render versioned files and check the Hongshu static website."""
 from __future__ import annotations
 
 import re
@@ -8,7 +8,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlparse
 
-ROOT = Path(__file__).resolve().parent.parent / "site"
+WEBSITE = Path(__file__).resolve().parent.parent
+ROOT = WEBSITE / "site"
+VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?")
+VERSION_TOKEN = "@@HONGSHU_VERSION@@"
+VERSIONED_FILES = ("index.html", "assets/data.js")
 ALLOWED_HOSTS = {"github.com", "hongshu.igng.net"}
 MAX_FILE = 200 * 1024
 MAX_TOTAL = 500 * 1024
@@ -140,9 +144,30 @@ def check_privacy_masking(path: Path) -> None:
         errors.append(f"{rel}: unmasked 11-digit mobile number detected: {matches[0]}")
 
 
+def render_versioned_files() -> str:
+    version = (WEBSITE.parent / "VERSION").read_text(encoding="utf-8").strip()
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"invalid SemVer in VERSION: {version!r}")
+
+    rendered = {}
+    for rel in VERSIONED_FILES:
+        template = (WEBSITE / "templates" / rel).read_text(encoding="utf-8")
+        if VERSION_TOKEN not in template:
+            raise ValueError(f"templates/{rel}: missing {VERSION_TOKEN}")
+        rendered[rel] = template.replace(VERSION_TOKEN, version)
+    for rel, content in rendered.items():
+        (ROOT / rel).write_text(content, encoding="utf-8")
+    return version
+
+
 def main() -> int:
     if not ROOT.is_dir():
         print(f"site directory missing: {ROOT}", file=sys.stderr)
+        return 1
+    try:
+        version = render_versioned_files()
+    except (OSError, ValueError) as exc:
+        print(f"✗ {exc}", file=sys.stderr)
         return 1
     files = [p for p in ROOT.rglob("*") if p.is_file()]
     total = 0
@@ -164,7 +189,6 @@ def main() -> int:
     if (ROOT / "_headers").is_file():
         check_headers(ROOT / "_headers")
     index_text = (ROOT / "index.html").read_text(encoding="utf-8")
-    version = (ROOT.parent.parent / "VERSION").read_text(encoding="utf-8").strip()
     versioned_deployment = (
         f"https://github.com/IGNGserver/hongshu/blob/v{version}/docs/DEPLOYMENT.md"
     )

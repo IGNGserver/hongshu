@@ -86,8 +86,8 @@ Release 必须由用户明确要求。日常开发不自动递增版本、不创
 
 ## 官网（website/）
 
-官网源码在 `website/`，首版是零构建静态页面（`website/site/`），没有 npm 依赖；`website/scripts/check-site.py`
-做静态检查。`.github/workflows/website.yml` 在 `main` 和 `release-published` 的 repository dispatch 时
+官网源码在 `website/`，没有 npm 前端依赖；`website/scripts/check-site.py` 从根目录 `VERSION`
+渲染 `website/templates/` 中的版本化文件到 `website/site/`，再检查静态发布产物。`.github/workflows/website.yml` 在 `main` 和 `release-published` 的 repository dispatch 时
 部署到 Cloudflare Pages 项目 `hongshu-website`（<https://hongshu.igng.net/>）。旧的 `hongshu-website`
 仓库已归档。
 

@@ -11,14 +11,14 @@
 | 部署来源 | `IGNGserver/hongshu` 的 `website/` |
 | 部署工作流 | `.github/workflows/website.yml` |
 | 生产分支 | `main` |
-| 构建命令 | 无（零构建静态站点） |
+| 构建和检查 | 在 `website/` 下执行 `python3 scripts/check-site.py` |
 | 发布目录 | `website/site/` |
 | 自定义域名 | `https://hongshu.igng.net/`（zone `igng.net`，2026-10-25 绑定） |
 | 默认别名 | `https://hongshu-website.pages.dev/`（保留） |
 | DNS | proxied CNAME `hongshu.igng.net` → `hongshu-website.pages.dev` |
 
-站点是首版最小页面，没有 npm 依赖或构建步骤；`website/scripts/check-site.py` 在部署前检查
-元信息、本地引用、锚点、外链与体积预算。`website/package.json` 只用于固定部署工具的包边界。
+站点没有 npm 前端依赖。`website/scripts/check-site.py` 在部署前从根目录 `VERSION` 渲染版本化文件到
+`site/`，再检查元信息、本地引用、锚点、外链与体积预算。`website/package.json` 只用于固定部署工具的包边界。
 
 ## 自动部署
 
@@ -26,7 +26,7 @@
 
 - `push` 到 `main` 且改动涉及 `website/**`：检查并部署；
 - `Release` 工作流创建完 GitHub Release 后发送 `repository_dispatch`（`release-published`）：
-  重新部署（页面目前只链接 Releases 页面，未来加入版本信息时可重新烘焙）；
+  从检出的 `VERSION` 重新生成官网版本号、安装命令和固定版本文档链接，再部署；
 - `pull_request`：只跑静态检查，不部署；
 - `workflow_dispatch`：手动检查与部署。
 

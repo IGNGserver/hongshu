@@ -9,8 +9,9 @@
 ~/项目/短信同步系统/                   # 产品仓库锚点，不用于开发
 ~/项目/.wt/短信同步系统/<task-slug>/   # 任务 worktree，唯一开发位置
   └─ website/                          # 官网源码
-      ├─ site/                         # 零构建静态页面
-      ├─ scripts/check-site.py         # 静态检查
+      ├─ templates/                    # 含版本占位符的官网源码
+      ├─ site/                         # 静态发布目录
+      ├─ scripts/check-site.py         # 从 VERSION 生成并检查静态页面
       └─ docs/                         # 站点文档
 ```
 
