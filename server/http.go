@@ -360,6 +360,41 @@ type simRegistration struct {
 	SubscriptionID int    `json:"subscription_id"`
 }
 
+// Serialize full replacements with incremental registrations, including the empty
+// inventory. Compare values explicitly: RowsAffected depends on CLIENT_FOUND_ROWS.
+func sameSIMInventory(ctx context.Context, tx *sql.Tx, id string, sims []simRegistration, replace bool) (bool, error) {
+	var locked string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM devices WHERE id=? FOR UPDATE", id).Scan(&locked); err != nil {
+		return false, err
+	}
+	query := "SELECT phone,label,subscription_id FROM sims WHERE device_id=?"
+	args := []any{id}
+	if !replace {
+		query += " AND phone=?"
+		args = append(args, sims[0].Phone)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	wanted := make(map[string]simRegistration, len(sims))
+	for _, sim := range sims {
+		wanted[sim.Phone] = sim
+	}
+	for rows.Next() {
+		var got simRegistration
+		if err := rows.Scan(&got.Phone, &got.Label, &got.SubscriptionID); err != nil {
+			return false, err
+		}
+		if want, ok := wanted[got.Phone]; !ok || want != got {
+			return false, nil
+		}
+		delete(wanted, got.Phone)
+	}
+	return len(wanted) == 0, rows.Err()
+}
+
 func (a *app) saveSIM(w http.ResponseWriter, r *http.Request) {
 	// Every released client still registers one confirmed line at a time. A client that
 	// advertises sim_inventory replaces its whole set after uploads instead, so a removed
@@ -396,6 +431,20 @@ func (a *app) saveSIM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	wanted := in.Sims
+	if !replace {
+		wanted = []simRegistration{in.simRegistration}
+	}
+	same, err := sameSIMInventory(r.Context(), tx, device(r).ID, wanted, replace)
+	if err != nil {
+		fail(w, 503, "database_unavailable")
+		return
+	}
+	if same {
+		// No writes or metadata event, even for an old client that sends on every sync.
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	switch {
 	case !replace:
 		_, e = tx.ExecContext(r.Context(), "INSERT INTO sims VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE label=?,subscription_id=?", device(r).ID, in.Phone, in.Label, in.SubscriptionID, in.Label, in.SubscriptionID)

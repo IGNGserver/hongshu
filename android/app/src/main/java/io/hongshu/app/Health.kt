@@ -118,7 +118,7 @@ fun realtimeSmsStatus(context: Context, diagnostics: CaptureDiagnostics): String
     if (diagnostics.broadcasts == 0L && c.receivedBroadcasts == 0L && isXiaomiDevice())
         return "$arrived · 系统从未投递短信广播：请在下方开启自启动与通知类短信，并开启新短信补漏或短信通知兜底"
     if (diagnostics.broadcasts == 0L) return "$arrived · 接收权限已授予，不代表系统已投递验证码；请用普通短信对照"
-    return "$arrived · 最近成功处理 ${formatTimestamp(diagnostics.lastBroadcast)} · 已保存 ${diagnostics.saved} 条 · 重复 ${diagnostics.duplicates} 次"
+    return "$arrived · 最近已处理广播的到达时间 ${formatTimestamp(diagnostics.lastBroadcast)} · 已保存 ${diagnostics.saved} 条 · 重复 ${diagnostics.duplicates} 次"
 }
 
 fun recoverySmsStatus(context: Context): String {
@@ -167,8 +167,8 @@ fun uploadAttemptStatus(c: Config, connected: Boolean): String =
         !connected -> "当前没有网络，联网后自动上传"
         c.lastSyncError.isNotEmpty() && c.lastSyncAttempt > 0 ->
             "上次尝试 ${formatTimestamp(c.lastSyncAttempt)} 失败：${c.lastSyncError}"
-        c.lastSync > 0 -> "上次成功同步 ${formatTimestamp(c.lastSync)}，新短信会自动上传"
-        else -> "尚未成功同步，将自动上传"
+        c.lastSync > 0 -> "上次同步 ${formatTimestamp(c.lastSync)}，待处理短信尚未确认送达"
+        else -> "尚未成功同步"
     }
 
 fun keepAliveStatus(context: Context, c: Config, health: ConnectionHealth): String {

@@ -41,6 +41,7 @@ class Config(context: Context) {
             .putBoolean("upload_patch_pending", keepUpload)
             .putBoolean("server_upload_allowed", false)
             .putStringSet("registered_sims", emptySet())
+            .remove("inventory_confirmed_at")
             .putBoolean("notify", identity.notify)
             .putBoolean("sync_healthy", false)
             .putInt("sync_failures", 0)
@@ -462,6 +463,10 @@ class Config(context: Context) {
         }
 
     // SIM registrations the hub already accepted, scoped by device ID.
+    var inventoryConfirmedAt: Long
+        get() = prefs.getLong("inventory_confirmed_at", 0)
+        set(value) { prefs.edit().putLong("inventory_confirmed_at", value).apply() }
+
     var registeredSims: Set<String>
         get() = prefs.getStringSet("registered_sims", emptySet())!!.toSet()
         set(value) {

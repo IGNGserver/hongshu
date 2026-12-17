@@ -12,6 +12,42 @@ class RealtimeDeliveryTest {
         withTimeout(5_000) { coroutineScope { test() } }
     }
 
+    @Test fun broadcastPagesBypassBlockedProviderAndRetryFailuresWithoutSpinning() = exercise {
+        val pages = AtomicInteger()
+        val finished = CompletableDeferred<Unit>()
+        val runner = RealtimeDeliveryRunner(this, synchronize = { true },
+            capture = { awaitCancellation() }, nextRelease = { null }, fallback = {},
+            clock = { 100L }, retryMillis = 60_000, drain = {
+                when (pages.incrementAndGet()) {
+                    1 -> BroadcastDrain(50, BroadcastStats(2, 1))
+                    2 -> BroadcastDrain(1, BroadcastStats(1, 1))
+                    else -> { finished.complete(Unit); BroadcastDrain(1) }
+                }
+            })
+        try {
+            runner.request(capture = true)
+            while (pages.get() < 2) yield()
+            repeat(10) { yield() }
+            assertEquals(2, pages.get())
+            runner.request(capture = true)
+            finished.await()
+            runner.health.first { it.lastSuccess > 0 && it.pendingSince == 0L }
+        } finally { runner.close() }
+    }
+
+    @Test fun timedOutPassDoesNotSilentlyKillLiveRetries() = exercise {
+        val tries = AtomicInteger()
+        val runner = RealtimeDeliveryRunner(this, synchronize = {
+            if (tries.incrementAndGet() == 1) withTimeout(10) { awaitCancellation() }
+            true
+        }, capture = {}, nextRelease = { null }, fallback = {}, clock = { 100L }, retryMillis = 10)
+        try {
+            runner.request()
+            runner.health.first { it.lastSuccess > 0 }
+            assertEquals(2, tries.get())
+        } finally { runner.close() }
+    }
+
     @Test fun eventsDuringAnInFlightPassCoalesceButAreNeverLost() = exercise {
         val entered = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()

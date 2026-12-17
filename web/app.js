@@ -312,7 +312,7 @@ const state = {
   ai: null,
   renderedRows: new Map(),
   seenMessageId: 0,
-  arrivalsPending: false,
+  arrivalStart: null,
   unreadCount: 0,
   view: "sms",
   calls: [],
@@ -1168,6 +1168,69 @@ function setStatus(text, online) {
 // -------------------------------------------------------------
 // Inbox column: brand header, pill search, one row of chips, list
 // -------------------------------------------------------------
+let arrivalDialog = null;
+function openRecentArrivals() {
+  if (arrivalDialog) return;
+  const dialog = el("dialog", "pwa-help-dialog arrival-dialog");
+  arrivalDialog = dialog;
+  const generation = state.generation, epoch = state.epoch, key = inboxQueryKey();
+  const controller = new AbortController();
+  const { group, q, sim, device } = state;
+  const list = el("div", "arrival-list");
+  const refresh = button("刷新", () => load(), "text-button arrival-refresh");
+  const more = button("更早入库", () => load(before), "text-button");
+  const status = el("p", "muted");
+  status.setAttribute("role", "status");
+  dialog.setAttribute("aria-label", "最近入库");
+  const actions = el("div", "arrival-actions");
+  actions.append(refresh, button("关闭", () => dialog.close(), "text-button"));
+  dialog.append(el("h2", "", "最近入库"), actions,
+    el("p", "muted", "沿用当前筛选，按入库顺序倒排。时间为短信时间，查看不会标为已读。"),
+    list, status, more);
+  dialog.addEventListener("close", () => {
+    controller.abort();
+    dialog.remove();
+    arrivalDialog = null;
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  let before;
+  async function load(cursor) {
+    refresh.disabled = more.disabled = true;
+    status.textContent = "加载中…";
+    const limit = 30;
+    try {
+      const args = { order: "arrival", group, q, sim, device, before: cursor, limit };
+      const data = await api("/messages?" + query(args), "GET", undefined, { signal: controller.signal });
+      if (!dialog.open || generation !== state.generation || epoch !== state.epoch || key !== inboxQueryKey()) {
+        dialog.close();
+        return;
+      }
+      if (!cursor) {
+        list.replaceChildren();
+        refresh.textContent = "刷新";
+      }
+      for (const m of data.messages) {
+        const row = el("article");
+        row.append(el("strong", "", (isOutgoing(m) ? "发往 " : "") + m.sender),
+          el("p", "muted", new Date(m.timestamp).toLocaleString()),
+          el("p", "", m.body));
+        list.append(row);
+      }
+      before = data.messages.at(-1)?.id;
+      more.hidden = data.messages.length < limit;
+      status.textContent = list.childElementCount ? "" : "当前筛选下没有短信";
+      loadingMark("arrival_list_rendered");
+    } catch (error) {
+      if (error.name !== "AbortError") status.textContent = "加载失败，请重试";
+      more.hidden = !before;
+    } finally {
+      refresh.disabled = more.disabled = false;
+    }
+  }
+  void load();
+}
+
 function inboxHeader({ markAll = true } = {}) {
   const header = el("header", "inbox-header");
   const logo = el("img", "brand-logo");
@@ -1306,6 +1369,9 @@ function inboxView() {
   next.title = "向右滚动选项卡";
   rail.append(previous, scroller, next);
   chipRow.append(filterSlot, rail);
+  if (state.me?.features?.includes("arrival_order")) {
+    chipRow.append(button("最近入库", openRecentArrivals, "text-button arrival-button"));
+  }
   installChipRail(rail, scroller, previous, next);
 
   const list = el("div", "list");
@@ -1572,6 +1638,7 @@ async function refreshInbox({ metadata = false, preserveHistory = false, revalid
     const head = d.conversations;
     if (d.epoch != null && d.epoch !== epoch) throw new DOMException("Conversation epoch changed", "AbortError");
     const cursorMode = state.me?.features?.includes("conversation_cursor");
+    loadingMark("list_loaded");
     const headIsFull = cursorMode ? Boolean(d.more) : head.length === CONVERSATION_PAGE;
     const firstCursor = cursorMode ? d.next_cursor || null : null;
     let paintedArrivals = false;
@@ -1628,6 +1695,11 @@ async function refreshInbox({ metadata = false, preserveHistory = false, revalid
       state.conversationCursor = null;
       state.conversationsLoaded = state.conversationsHasMore = false;
       return refreshInbox({ metadata, preserveHistory: false, revalidateHistory, revalidateConversations, arrivals, cursorRetried: true });
+    }
+    if (gen === refreshGeneration && state.me) {
+      state.inboxDirty = true;
+      loadingMark("refresh_failed");
+      scheduleInboxRetry();
     }
     const list = $(".list");
     if (list && state.me && !state.conversationsLoaded) {
@@ -2909,6 +2981,28 @@ function localContactsSettings() {
   return section;
 }
 
+function deliveryDiagnostics() {
+  const panel = el("details", "delivery-diagnostics");
+  panel.append(el("summary", "", "网页交付诊断"),
+    el("p", "muted", "最近一次观察时间，仅保留在本次页面内存。列表渲染不代表某条短信已读。"));
+  const list = el("ul");
+  panel.addEventListener("toggle", () => {
+    if (!panel.open) return;
+    const stages = { change_hint: "实时提示", head_observed: "发现新入库", list_loaded: "会话列表返回",
+      content: "会话列表渲染", refresh_failed: "刷新失败", arrival_list_rendered: "最近入库渲染" };
+    const recent = new Map(loadingTimings.map(({ stage, at }) => [stage, at]));
+    list.replaceChildren(...Object.entries(stages).map(([stage, label]) => {
+      const time = recent.get(stage);
+      const stamp = time ? new Date(time).toLocaleTimeString("zh-CN", {
+        hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+      }) : "暂无";
+      return el("li", "", label + " · " + stamp);
+    }));
+  });
+  panel.append(list);
+  return panel;
+}
+
 function settingsView() {
   const main = $(".main");
   const container = el("div", "page-container settings-container");
@@ -2975,7 +3069,7 @@ function settingsView() {
     lowSpeed.setChecked(next);
     try { localStorage.setItem(LOW_SPEED_KEY, String(next)); } catch { /* session only */ }
   }, "低速优化");
-  inner.append(settingsGroup("网络", [settingsRow({ icon: ICONS.settings, title: "低速优化", summary: "优先当前内容，减少预取并容许更长的交互等待", trailing: lowSpeed })]).section);
+  inner.append(settingsGroup("网络", [settingsRow({ icon: ICONS.settings, title: "低速优化", summary: "优先当前内容，减少预取并容许更长的交互等待", trailing: lowSpeed }), deliveryDiagnostics()]).section);
 
   const logoutRow = settingsRow({ tag: "button", icon: ICONS.logout, title: "退出登录", summary: "这台浏览器不保存任何短信", cls: "settings-danger" });
   logoutRow.type = "button";
@@ -3210,7 +3304,10 @@ function disconnect({ clearBadge = true } = {}) {
   state.readRetry = false;
   state.pendingDisplayedRead = null;
   state.page = "inbox";
-  state.arrivalsPending = false;
+  state.arrivalStart = null;
+  arrivalDialog?.close();
+  resetInboxRetry();
+  loadingTimings.length = 0;
   state.renderedRows = new Map();
   state.seenMessageId = 0;
   state.unreadCount = 0;
@@ -3345,6 +3442,8 @@ function realtime() {
     }
   };
   ws.onmessage = () => {
+    if (gen !== state.generation || !state.me) return;
+    loadingMark("change_hint");
     if (wsOpenSyncTimer !== null && typeof clearTimeout === "function") {
       clearTimeout(wsOpenSyncTimer);
       wsOpenSyncTimer = null;
@@ -3358,6 +3457,26 @@ function realtime() {
     scheduleRealtime(gen);
   };
   ws.onerror = () => ws.close();
+}
+
+let inboxRetryTimer = null;
+let inboxRetry = 0;
+function resetInboxRetry() {
+  if (inboxRetryTimer !== null) clearTimeout(inboxRetryTimer);
+  inboxRetryTimer = null;
+  inboxRetry = 0;
+}
+
+function scheduleInboxRetry() {
+  if (typeof setTimeout !== "function" || inboxRetryTimer !== null || document.visibilityState === "hidden") return;
+  const gen = state.generation;
+  inboxRetryTimer = setTimeout(async () => {
+    inboxRetryTimer = null;
+    if (gen !== state.generation || !state.me || !state.inboxDirty ||
+        document.visibilityState === "hidden" || state.page !== "inbox" || state.view === "calls") return;
+    try { await catchUp(); }
+    catch { if (gen === state.generation && state.inboxDirty) scheduleInboxRetry(); }
+  }, countsBackoff(inboxRetry++));
 }
 
 let syncingGeneration = null;
@@ -3380,12 +3499,19 @@ async function catchUp() {
     state.historyDirty ||= analysisChanged;
     // An arrival and a read can cancel in the total; cursor changes also recheck tail rows.
     state.conversationsDirty ||= analysisChanged || unreadChanged || cursorChanged;
-    state.arrivalsPending ||= me.cursor > state.cursor && !epochReset(state.epochSeen, state.epoch, me.epoch);
+    const reset = epochReset(state.epochSeen, state.epoch, me.epoch);
+    if (!reset && me.cursor > state.cursor) {
+      state.arrivalStart ??= state.cursor;
+      loadingMark("head_observed");
+      if (arrivalDialog) arrivalDialog.querySelector(".arrival-refresh").textContent = "有新入库，刷新";
+    }
     // Calls have their own commit clock; a restore resets both streams.
     state.callsDirty ||= (me.call_cursor ?? 0) !== state.callCursor || epochReset(state.epochSeen, state.epoch, me.epoch);
     state.callCursor = me.call_cursor ?? 0;
-    const previousCursor = epochReset(state.epochSeen, state.epoch, me.epoch) ? 0 : state.cursor;
-    if (epochReset(state.epochSeen, state.epoch, me.epoch)) {
+    if (reset) {
+      state.arrivalStart = null;
+      arrivalDialog?.close();
+      resetInboxRetry();
       state.calls = [];
       state.callsLoaded = state.callsHasMore = false;
       state.callId = 0; state.callDetail = null; callDetailRequest++;
@@ -3440,18 +3566,26 @@ async function catchUp() {
     if (state.page === "inbox" && state.view !== "calls" && state.inboxDirty) {
       const metadataVersion = metadataChanges;
       state.readRetry = false;
-      const hadArrivals = state.arrivalsPending;
+      const previousCursor = state.arrivalStart;
+      const hadArrivals = previousCursor !== null;
       const refreshed = await refreshInbox({ metadata: false, preserveHistory: true, revalidateHistory: state.historyDirty, revalidateConversations: state.conversationsDirty, arrivals: hadArrivals });
       if (generation === state.generation && refreshed !== false) {
         state.inboxDirty = metadataVersion !== metadataChanges;
         state.historyDirty = state.conversationsDirty = state.inboxDirty;
-        state.arrivalsPending = false;
+        state.arrivalStart = null;
+        resetInboxRetry();
         if (hadArrivals) surfaceArrivedOtpAndFallbackNotice(previousCursor);
       }
     }
     // A hidden WS refresh may have consumed all data changes without marking the
     // rendered messages read. Visibility recovery must work even for an idle head.
     if (generation === state.generation) await flushDisplayedRead();
+  } catch (error) {
+    if (generation === state.generation && state.me && error.name !== "AbortError") {
+      state.inboxDirty = true;
+      scheduleInboxRetry();
+    }
+    throw error;
   } finally {
     if (syncingGeneration === generation) {
       syncingGeneration = null;

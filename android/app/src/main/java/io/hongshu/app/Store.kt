@@ -649,14 +649,57 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
             put("generation", generation)
             put("received_at", receivedAt)
         }
-        return db.insertOrThrow("broadcast_inbox", null, values)
+        return db.insertOrThrow("broadcast_inbox", null, values).also { changes.value++ }
     }
 
     internal fun queuedBroadcasts(limit: Int = 50): List<QueuedBroadcast> = readableDatabase
         .rawQuery("SELECT id,sender,body,timestamp,subscription,slot,network_time,generation,received_at FROM broadcast_inbox ORDER BY id LIMIT ?", arrayOf(limit.coerceIn(1, 100).toString()))
         .use { c -> buildList {
-            while (c.moveToNext()) add(QueuedBroadcast(c.getLong(0), IncomingSms(c.getString(1), c.getString(2), c.getLong(3), c.getInt(4), c.getInt(5), if (c.isNull(6)) null else c.getLong(6)), c.getLong(7), c.getLong(8)))
+            while (c.moveToNext()) add(c.broadcast())
         } }
+
+    // IDs only. One slot for the latest fresh arrival and the rest in attempt/FIFO order.
+    internal fun broadcastPage(): List<Long> = readableDatabase.rawQuery(
+        """SELECT id FROM broadcast_inbox
+           ORDER BY attempts, id=(SELECT MAX(id) FROM broadcast_inbox WHERE attempts=0) DESC, id
+           LIMIT 50""", null,
+    ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getLong(0)) } }
+
+    internal fun broadcastStats(): BroadcastStats = readableDatabase.rawQuery(
+        "SELECT COUNT(*),COUNT(CASE WHEN attempts>0 THEN 1 END),MIN(received_at) FROM broadcast_inbox", null,
+    ).use { row ->
+        row.moveToFirst()
+        BroadcastStats(row.getInt(0), row.getInt(1), row.getLong(2))
+    }
+
+    // Caller holds identityLock. Re-read inside the same transaction that consumes
+    // the row. Another drainer may already have committed it.
+    internal fun consumeBroadcast(id: Long): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val item = db.rawQuery(
+                "SELECT id,sender,body,timestamp,subscription,slot,network_time,generation,received_at FROM broadcast_inbox WHERE id=?", arrayOf(id.toString()),
+            ).use { c -> if (c.moveToFirst()) c.broadcast() else return false }
+            val m = item.message
+            queueRealtime(
+                SmsRecord(realtimeReceiver(m.subscription), m.sender, m.body, m.timestamp,
+                    m.subscription, networkTime = m.networkTime), m.slot, item.receivedAt,
+            )
+            check(db.delete("broadcast_inbox", "id=?", arrayOf(id.toString())) == 1)
+            deliveryMark("broadcast_processed")
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+            changes.value++
+        }
+    }
+
+    private fun android.database.Cursor.broadcast() = QueuedBroadcast(
+        getLong(0), IncomingSms(getString(1), getString(2), getLong(3), getInt(4), getInt(5),
+            if (isNull(6)) null else getLong(6)), getLong(7), getLong(8),
+    )
 
     fun deleteBroadcast(id: Long) {
         writableDatabase.delete("broadcast_inbox", "id=?", arrayOf(id.toString()))
@@ -664,6 +707,7 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
 
     fun retryBroadcast(id: Long) {
         writableDatabase.execSQL("UPDATE broadcast_inbox SET attempts=attempts+1 WHERE id=?", arrayOf(id.toString()))
+        changes.value++
     }
 
     fun broadcastQueueCount(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM broadcast_inbox", null).use {
@@ -1016,13 +1060,13 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
             val added = capture(m, slot, null, false)
             recordCaptureEvent(CaptureSource.BROADCAST, if (added) "saved" else "duplicate", at = receivedAt)
             db.execSQL("UPDATE meta SET value=value+1 WHERE key='realtime_broadcasts'")
-            db.execSQL("UPDATE meta SET value=? WHERE key='last_broadcast'", arrayOf(receivedAt))
+            db.execSQL("UPDATE meta SET value=MAX(value,?) WHERE key='last_broadcast'", arrayOf(receivedAt))
             db.execSQL(
                 "UPDATE meta SET value=value+1 WHERE key=?",
                 arrayOf(if (added) "realtime_saved" else "realtime_duplicates"),
             )
             if (added)
-                db.execSQL("UPDATE meta SET value=? WHERE key='last_capture'", arrayOf(receivedAt))
+                db.execSQL("UPDATE meta SET value=MAX(value,?) WHERE key='last_capture'", arrayOf(receivedAt))
             db.setTransactionSuccessful()
             return added
         } finally {
@@ -1929,6 +1973,7 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
         historical: Boolean? = null,
         limit: Int = 100,
         now: Long = System.currentTimeMillis(),
+        newestFirst: Boolean = false,
     ): List<Pair<String, SmsRecord>> {
         val mappings =
             if (config.automaticSim && !config.simRecognitionHealthy) emptyList() else sims()
@@ -1943,8 +1988,10 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
         // Filter unknown mappings before limiting, so they cannot starve a known SIM.
         // Each cursor is bounded and ordered by the ready index; no N+1 SIM queries.
         val result = mutableListOf<Pair<String, SmsRecord>>()
-        var lastTime = Long.MIN_VALUE
+        var lastTime = if (newestFirst) Long.MAX_VALUE else Long.MIN_VALUE
         var lastKey = ""
+        val seek = if (newestFirst) "<" else ">"
+        val order = if (newestFirst) "timestamp DESC,key DESC" else "timestamp,key"
         val lane =
             if (historical == null) ""
             else if (historical) " AND historical<>0" else " AND historical=0"
@@ -1956,7 +2003,7 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
             val page = mutableListOf<Pair<String, SmsRecord>>()
             readableDatabase
                 .rawQuery(
-                    "SELECT key,receiver,sender,body,timestamp,sub,slot,historical,direction FROM outbox WHERE blocked='' AND ($eligible)$lane$directions AND NOT ($HELD_NOTIFICATION) AND (timestamp,key)>(?,?) ORDER BY timestamp,key LIMIT 100",
+                    "SELECT key,receiver,sender,body,timestamp,sub,slot,historical,direction FROM outbox WHERE blocked='' AND ($eligible)$lane$directions AND NOT ($HELD_NOTIFICATION) AND (timestamp,key)$seek(?,?) ORDER BY $order LIMIT 100",
                     (subs + listOf(now.toString(), lastTime.toString(), lastKey))
                         .toTypedArray(),
                 )
@@ -2065,7 +2112,7 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
                 else (c.getLong(0) - now).coerceAtLeast(1000)
             }
 
-    fun uploadCandidates(batch: Int): List<Pair<String, SmsRecord>> {
+    fun uploadCandidates(batch: Int, realtime: Boolean = false): List<Pair<String, SmsRecord>> {
         val historyFirst = batch % 5 == 4
         val primary = pending(allowFallback = false, historical = historyFirst)
         val secondary =
@@ -2074,7 +2121,13 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
                 historical = !historyFirst,
                 limit = maxOf(20, 100 - primary.size),
             )
-        return primary.take(100 - secondary.size) + secondary
+        val quota = 100 - secondary.size
+        // Reserve one place for the newest live SMS while the rest drain FIFO.
+        if (realtime && !historyFirst && (primary.size > quota || primary.size == 100) && quota > 1) {
+            val latest = pending(false, historical = false, limit = 1, newestFirst = true)
+            return (latest + primary).distinctBy { it.first }.take(quota) + secondary
+        }
+        return primary.take(quota) + secondary
     }
 
     fun pendingCounts(now: Long = System.currentTimeMillis()): PendingCounts {
@@ -2108,7 +2161,7 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
                         else -> ready += count
                     }
                 }
-                PendingCounts(ready, needsSim, invalid, collisions, held, awaitingHub, ignored)
+                PendingCounts(ready, needsSim, invalid, collisions, held, awaitingHub, ignored, broadcastQueueCount())
             }
     }
 
@@ -2394,11 +2447,14 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
     // must use acknowledgeUploads, whose immutable fingerprint came from the actual request.
     fun ack(keys: List<String>) = acknowledgeUploads(keys.map { UploadAck(it, "") })
 
-    internal fun acknowledgeUploads(acks: List<UploadAck>) {
+    internal fun acknowledgeUploads(
+        acks: List<UploadAck>, receivedAt: Long = 0, committedAt: Long = 0,
+    ) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val resolver = receiverResolver(allowFallback = false)
+            var confirmed = false
             var notificationOnly = 0
             var absorbed = 0
             for (ack in acks) {
@@ -2431,6 +2487,7 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
                 if (db.delete("outbox", "key=? AND blocked<>'notification_collision' AND sent_fingerprint IN (?, '')", arrayOf(key, expected)) > 0) {
                     if (unpaired) notificationOnly++
                     if (ack.id > 0L) {
+                        confirmed = true
                         val contactName = db.rawQuery("SELECT name FROM contact_snapshot WHERE phone=?", arrayOf(current.sender)).use { c ->
                             if (c.moveToFirst()) c.getString(0) else ""
                         }
@@ -2480,6 +2537,12 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
                         )
                 }
             }
+            if (confirmed) {
+                deliveryMark("hub_received", receivedAt)
+                deliveryMark("hub_committed", committedAt)
+                deliveryMark("ack")
+                deliveryMark("upload_failure", 0)
+            }
             recordCaptureEvent(CaptureSource.NOTIFICATION, "uploaded_unpaired", notificationOnly)
             if (absorbed > 0)
                 recordCaptureEvent(CaptureSource.NOTIFICATION, "absorbed_duplicate", absorbed)
@@ -2495,6 +2558,18 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
     fun epoch(): Long = meta("epoch")
 
     fun epochSeen(): Boolean = meta("epoch_seen") != 0L
+
+    // Only fixed stage names and integer times. No message identity or payload.
+    internal fun deliveryMark(stage: String, at: Long = System.currentTimeMillis()) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)",
+            arrayOf<Any>("delivery_$stage", at))
+    }
+
+    internal fun deliverySnapshot() = DeliverySnapshot(
+        pendingCounts(), broadcastStats(), meta("delivery_broadcast_processed"),
+        meta("delivery_upload_attempt"), meta("delivery_upload_failure"),
+        meta("delivery_hub_received"), meta("delivery_hub_committed"), meta("delivery_ack"),
+    )
 
     private fun meta(key: String): Long =
         readableDatabase.rawQuery("SELECT value FROM meta WHERE key=?", arrayOf(key)).use {
@@ -2612,7 +2687,13 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
         // A sync copy proves only the fingerprint owner's delivery, not another
         // notification occurrence with the same wire fields.
         val allowed = prepareUpload(keys.map { it to wireMessage }, fromSync = true).map { it.first }.toSet()
-        for (key in keys) if (key in allowed) db.delete("outbox", "key=?", arrayOf(key))
+        for (key in keys) if (key in allowed && db.delete("outbox", "key=?", arrayOf(key)) > 0) {
+            // The sync copy proves delivery, but carries no original HTTP timing.
+            deliveryMark("hub_received", 0)
+            deliveryMark("hub_committed", 0)
+            deliveryMark("ack")
+            deliveryMark("upload_failure", 0)
+        }
     }
 
     fun applySync(
@@ -3044,6 +3125,7 @@ class Store(private val context: Context, databaseName: String = "hongshu.db") :
             // Calls share the restore generation: a rewound hub reuses their IDs too.
             db.delete("calls", null, null)
             db.execSQL("UPDATE meta SET value=0 WHERE key='call_cursor'")
+            db.execSQL("UPDATE meta SET value=0 WHERE key IN ('delivery_ack','delivery_hub_received','delivery_hub_committed')")
             db.delete("local_conversation_heads", null, null)
             db.delete("preview_messages", null, null)
             db.delete("message_analysis", null, null)

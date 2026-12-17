@@ -71,7 +71,7 @@ fun LocalPendingPage(host: SettingsHost) {
         val page =
             withContext(Dispatchers.IO) {
                 val summary = repo.store.pendingCounts()
-                val count = summary.total
+                val count = summary.total - summary.staged
                 val start =
                     if (count == 0) 0 else offset.coerceAtMost(((count - 1) / PageSize) * PageSize)
                 Triple(summary, start, repo.store.localPending(PageSize, start))
@@ -80,7 +80,7 @@ fun LocalPendingPage(host: SettingsHost) {
         offset = page.second
         records = page.third
     }
-    val total = counts.total
+    val total = counts.total - counts.staged
 
     assigning?.let { keys ->
         AssignReceiverDialog(
@@ -171,6 +171,12 @@ fun LocalPendingPage(host: SettingsHost) {
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             )
         }
+        if (counts.staged > 0)
+            settingsItem("group-staged") {
+                PendingGroupCard("广播待处理 ${counts.staged} 条", "已暂存，尚未转入上传队列。请检查接收权限和采集开关。") {
+                    OutlinedButton(onClick = { syncNow(repo.context, manual = true) }) { Text("重新处理") }
+                }
+            }
         if (counts.ready > 0)
             settingsItem("group-ready") {
                 PendingGroupCard("等待上传 ${counts.ready} 条", uploadAttemptStatus(config, connected)) {
@@ -297,6 +303,7 @@ fun LocalPendingPage(host: SettingsHost) {
                         LoadingIndicator()
                     }
                 }
+            list.isEmpty() && counts.staged > 0 -> Unit
             list.isEmpty() ->
                 settingsItem("empty") {
                     Column(

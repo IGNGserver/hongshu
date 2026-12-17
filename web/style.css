@@ -945,3 +945,10 @@ input, textarea, select { font-size: max(1rem, 16px); }
 }
 /* Reserve edge-arrow space while scrolling so visibility cannot resize the observed rail. */
 .chip-rail.is-overflowing .chip-rail-button[hidden] { display: grid !important; visibility: hidden; pointer-events: none; }
+
+.arrival-button { flex: none; padding-inline: .25rem; white-space: nowrap; }
+.arrival-actions { position: sticky; top: 0; display: flex; justify-content: space-between; background: var(--hs-pane); }
+.arrival-list article { padding-block: .75rem; border-bottom: 1px solid var(--md-sys-color-outline-variant); overflow-wrap: anywhere; }
+.arrival-list p { white-space: pre-wrap; margin: .25rem 0; }
+.delivery-diagnostics { padding: 1rem; line-height: 1.65; }
+.delivery-diagnostics summary { cursor: pointer; }

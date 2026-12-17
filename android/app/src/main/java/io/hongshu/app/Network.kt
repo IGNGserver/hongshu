@@ -263,7 +263,7 @@ class Repository(val context: Context, databaseName: String = "hongshu.db") {
 
     private suspend fun loginUnlocked(url: String, password: String, name: String, allowCleartext: Boolean) {
         val oldUrl = config.url
-        check(oldUrl.isEmpty() || oldUrl == url.trimEnd('/') || store.pendingCount() == 0) {
+        check(oldUrl.isEmpty() || oldUrl == url.trimEnd('/') || (store.pendingCount() == 0 && store.broadcastQueueCount() == 0)) {
             "旧中枢尚有未上传短信，不能更换中枢以免泄露内容；可在“未上传到中枢的短信”中上传或放弃这些记录"
         }
         val newUrl = config.requireOriginAccess(url, allowCleartext)
@@ -275,7 +275,7 @@ class Repository(val context: Context, databaseName: String = "hongshu.db") {
         val identity = validatedLogin(newUrl, r)
         val encryptedToken = config.encryptToken(identity.token)
         synchronized(identityLock) {
-            check(oldUrl.isEmpty() || oldUrl == newUrl || store.pendingCount() == 0) {
+            check(oldUrl.isEmpty() || oldUrl == newUrl || (store.pendingCount() == 0 && store.broadcastQueueCount() == 0)) {
                 "连接期间采集了尚未上传的短信，不能更换中枢"
             }
             // Re-authorizing the same hub keeps local capture on. A different hub always starts off.

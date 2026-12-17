@@ -27,6 +27,7 @@ type messageInsert struct {
 // prepare/execute cycle per SMS. At 20-50ms RTT the old loop spent most of its time in
 // round trips while holding the sync_clock row lock, so every device queued behind it.
 func (a *app) upload(w http.ResponseWriter, r *http.Request) {
+	receivedAt := time.Now().UnixMilli()
 	d := device(r)
 	if d.Kind != "android" || !d.Upload {
 		fail(w, 403, "upload_disabled")
@@ -140,6 +141,7 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "database_unavailable")
 		return
 	}
+	committedAt := time.Now().UnixMilli()
 	a.notifyChange()
 	for _, row := range pending {
 		if !row.msg.Historical && direction(row.msg) == directionIn {
@@ -147,7 +149,7 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	writeJSON(w, 200, map[string]any{"acks": acks, "cursor": seq})
+	writeJSON(w, 200, map[string]any{"acks": acks, "cursor": seq, "received_at": receivedAt, "committed_at": committedAt})
 }
 
 func loadConfirmedSIMs(ctx context.Context, tx *sql.Tx, deviceID string) (map[string]struct{}, error) {

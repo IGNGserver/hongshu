@@ -51,10 +51,11 @@ data class PendingCounts(
     // Receiver-less rows hidden by the opt-in auto-ignore policy. They are not prompts and are
     // not uploaded, but remain restorable from the pending page.
     val ignored: Int = 0,
+    val staged: Int = 0,
 ) {
     // Only rows that still need action or upload. auto_ignored is deliberately excluded so the
     // home banner and settings summary stay silent when nothing needs the user.
-    val total: Int get() = ready + needsSim + invalid + collisions + held + awaitingHub
+    val total: Int get() = staged + ready + needsSim + invalid + collisions + held + awaitingHub
 
     // "Pending" means captured on this phone and not yet acknowledged by the hub.
     fun label(): String =
@@ -63,6 +64,7 @@ data class PendingCounts(
         else
             "未上传 $total 条：" +
                 listOfNotNull(
+                        "$staged 条广播待处理".takeIf { staged > 0 },
                         "$ready 条等待上传".takeIf { ready > 0 },
                         "$held 条正在与收件箱核对".takeIf { held > 0 },
                         "$awaitingHub 条发出的短信等待中枢升级".takeIf { awaitingHub > 0 },

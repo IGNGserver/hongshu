@@ -774,6 +774,9 @@ private fun DiagnosticsPage(host: SettingsHost) {
         produceState(CaptureDiagnostics(), host.refresh) {
             value = withContext(Dispatchers.IO) { host.repo.store.captureDiagnostics() }
         }
+    val delivery by produceState<DeliverySnapshot?>(null, host.refresh) {
+        value = withContext(Dispatchers.IO) { host.repo.store.deliverySnapshot() }
+    }
     val vendor by
         produceState<String?>(null, host.refresh) {
             value = withContext(Dispatchers.IO) { vendorSmsStatus(activity) }
@@ -794,6 +797,8 @@ private fun DiagnosticsPage(host: SettingsHost) {
     val sync =
         listOf(
             "本地队列" to host.facts.pending.label(),
+            "广播暂存" to (delivery?.broadcastSummary() ?: "正在检查"),
+            "交付阶段（各阶段最近一次）" to (delivery?.timings() ?: "正在检查"),
             "中枢同步" to smsSyncStatus(activity, host.repo),
             "最近同步触发" to if (c.lastSyncRequested > 0) formatTimestamp(c.lastSyncRequested) else "尚无记录",
             "最近开始同步" to if (c.lastSyncAttempt > 0) formatTimestamp(c.lastSyncAttempt) else "尚无记录",

@@ -61,6 +61,19 @@ class NotificationCaptureTest {
         assertTrue(parseSmsNotification(snapshot(title = " "), packages, 0).isEmpty())
     }
 
+    @Test fun futureClockCannotExtendHoldOrChangeReplayIdentity() {
+        val future = t + 86_400_000
+        val plain = snapshot(text = "ordinary letter", whenTime = future)
+        val lines = plain.copy(lines = listOf(NotificationLine("synthetic", "ordinary letter", future)))
+        for (input in listOf(plain, lines)) {
+            val first = parseSmsNotification(input, packages, t).single()
+            assertEquals(input.postTime, first.timestamp)
+            val repeat = parseSmsNotification(input.copy(postTime = t + 4000), packages, t).single()
+            assertEquals(first.identity, repeat.identity)
+        }
+        assertTrue(parseSmsNotification(plain.copy(whenTime = t - 1), packages, t).isEmpty())
+    }
+
     @Test
     fun messagingStyleSkipsOwnRepliesAndOldLines() {
         val parsed =
