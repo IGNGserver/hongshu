@@ -52,7 +52,7 @@ const (
 // "outgoing_sms" is present: an older hub ignores the direction field and would store them
 // as messages received from their recipient. "call_log" gates call uploads the same way:
 // an older hub has no /api/calls.
-var hubFeatures = []string{"outgoing_sms", "metadata_revision", "recent_snapshot", "call_log", "conversation_cursor", "sim_inventory"}
+var hubFeatures = []string{"outgoing_sms", "metadata_revision", "recent_snapshot", "call_log", "conversation_cursor", "sim_inventory", "arrival_order"}
 
 func direction(m Incoming) string {
 	if m.Direction == "" {
@@ -202,7 +202,14 @@ func (a *app) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	where, args := filters(r)
-	if before > 0 {
+	order := " ORDER BY m.timestamp DESC,m.id DESC"
+	if r.URL.Query().Get("order") == "arrival" {
+		order = " ORDER BY m.id DESC"
+		if before > 0 {
+			where += " AND m.id<?"
+			args = append(args, before)
+		}
+	} else if before > 0 {
 		var timestamp int64
 		if e := a.db.QueryRowContext(r.Context(), "SELECT timestamp FROM messages WHERE id=?", before).Scan(&timestamp); e != nil {
 			fail(w, 400, "invalid_cursor")
@@ -212,10 +219,10 @@ func (a *app) history(w http.ResponseWriter, r *http.Request) {
 		args = append(args, timestamp, timestamp, before)
 	}
 	args = append(args, limit)
-	query := "SELECT " + messageColumns + " FROM messages m" + messageJoins + where + " ORDER BY m.timestamp DESC,m.id DESC LIMIT ?"
+	query := "SELECT " + messageColumns + " FROM messages m" + messageJoins + where + order + " LIMIT ?"
 	if !filtersTouchJoins(r) {
 		// Materialize one page from the index, then join only those rows.
-		query = "SELECT " + messageColumns + " FROM (SELECT " + baseMessageColumns + " FROM messages m" + where + " ORDER BY m.timestamp DESC,m.id DESC LIMIT ?) m" + messageJoins + " ORDER BY m.timestamp DESC,m.id DESC"
+		query = "SELECT " + messageColumns + " FROM (SELECT " + baseMessageColumns + " FROM messages m" + where + order + " LIMIT ?) m" + messageJoins + order
 	}
 	rows, e := a.db.QueryContext(r.Context(), query, args...)
 	if e != nil {

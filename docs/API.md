@@ -126,3 +126,9 @@ Android 每页提交消息、epoch、cursor、初次补齐和待通知状态；W
 - 能力协商：Android 只在 `/api/me` 的 `features` 含 `call_log` 时上传通话；旧中枢没有该接口，
   通话记录留在本机队列。查看端同样只在有该能力时显示“通话”入口。
 - 回滚迁移 013 会**删除**全部已上传的通话记录；手机系统通话记录仍在。
+
+## 交付诊断与按入库顺序浏览
+
+- GET /api/me 的 features 新增可选 arrival_order。仅在此能力存在时，Web 可为 GET /api/messages 指定 order=arrival。此模式按提交 ID 降序，before 为上一页最后一个 ID（严格小于），沿用原有筛选及分页限制。省略 order 时保持短信时间与 ID 二元排序。读取不改变已读水位。
+- POST /api/messages 成功响应可附带 received_at 和 committed_at，单位为 Unix 毫秒，分别采样于本次请求进入处理器和事务提交返回后。重传时描述本次处理，不回填原始入库时间。仅有逐条成功 ACK 才可确认消息；旧客户端忽略扩展字段，旧服务端不返回时显示未知。
+- PUT /api/sims 的单条注册和全量替换都按本设备的实际差异更新。相同清单（包括顺序变化、重复空清单）仍返回成功，不推进 metadata_revision，不触发 changed。

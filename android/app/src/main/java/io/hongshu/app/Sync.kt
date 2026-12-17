@@ -119,7 +119,7 @@ fun syncNow(context: Context, manual: Boolean = false, capture: Boolean = true):
     return syncSchedulingScope.async<Unit> {
         synchronized(schedulingLock) {
             val manager = WorkManager.getInstance(app)
-            if (capture) enqueueCaptureMaintenance(app)
+            if (capture) enqueueCaptureMaintenance(app, manual)
             val pending =
                 manager.getWorkInfosForUniqueWork("hongshu-sync").get().filter {
                     !it.state.isFinished
@@ -136,11 +136,14 @@ fun syncNow(context: Context, manual: Boolean = false, capture: Boolean = true):
     }
 }
 
-private fun enqueueCaptureMaintenance(context: Context) {
+private fun enqueueCaptureMaintenance(context: Context, urgent: Boolean) {
     val manager = WorkManager.getInstance(context)
     val pending = manager.getWorkInfosForUniqueWork("hongshu-capture").get()
-    val policy =
-        syncWorkPolicy(pending.map { it.state to it.runAttemptCount }, manual = false) ?: return
+    // Avoid repeatedly replacing a ready worker in a burst. Only wake parked work.
+    val parked = pending.any {
+        it.state == WorkInfo.State.ENQUEUED && (it.runAttemptCount > 0 || it.initialDelayMillis > 0)
+    }
+    val policy = syncWorkPolicy(pending.map { it.state to it.runAttemptCount }, urgent && parked) ?: return
     manager
         .enqueueUniqueWork(
             "hongshu-capture",
@@ -158,7 +161,17 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
     override suspend fun doWork(): Result =
         withContext(Dispatchers.IO) {
             val config = Config(applicationContext)
-            drainIncomingSms(applicationContext)
+            val broadcasts = try {
+                drainIncomingSms(applicationContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext Result.retry()
+            }
+            if (broadcasts.completed > 0) {
+                RealtimeDelivery.request()
+                enqueueSyncOnly(applicationContext)
+            }
             try {
                 refreshAutomaticSims(applicationContext)
             } catch (e: CancellationException) {
@@ -220,12 +233,17 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             // exponentially and hold the shared capture chain (and new-SMS recovery) for hours.
             if (
                 config.upload &&
-                    ((config.historyEnabled && config.inboxScanPending) ||
+                    (broadcasts.more || (config.historyEnabled && config.inboxScanPending) ||
                         (config.recoveryEnabled && config.recoveryPending) ||
                         (config.outgoingEnabled && config.outgoingPending) ||
                         (config.callLogEnabled && config.callLogPending))
             )
                 enqueueCaptureContinuation(applicationContext)
+            else if (broadcasts.retry) {
+                val delay = syncRetryDelay(runAttemptCount)
+                if (delay == 0L) return@withContext Result.retry()
+                enqueueCaptureContinuation(applicationContext, delay)
+            }
             Result.success()
         }
 }
@@ -246,14 +264,14 @@ internal fun enqueueSyncOnly(context: Context, delayMillis: Long = 0) =
     }
 
 // Called from inside a running worker: append a delayed successor to the same chain.
-private fun enqueueCaptureContinuation(context: Context) =
+private fun enqueueCaptureContinuation(context: Context, delay: Long = CAPTURE_CONTINUATION_DELAY_MS) =
     synchronized(schedulingLock) {
         WorkManager.getInstance(context)
             .enqueueUniqueWork(
                 "hongshu-capture",
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 OneTimeWorkRequestBuilder<CaptureWorker>()
-                    .setInitialDelay(CAPTURE_CONTINUATION_DELAY_MS, TimeUnit.MILLISECONDS)
+                    .setInitialDelay(delay, TimeUnit.MILLISECONDS)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                     .build(),
             )
@@ -413,22 +431,15 @@ object SyncEngine {
                     store.initializeCaptureSince(me.getLong("created_at"))
                 }
                 val epoch = session.optLong("epoch")
-                if (epochReset(store.epochSeen(), store.epoch(), epoch))
-                    store.resetSyncedCache(epoch)
+                fun resetEpoch(value: Long) {
+                    c.inventoryConfirmedAt = 0
+                    c.registeredSims = emptySet()
+                    store.resetSyncedCache(value)
+                }
+                if (epochReset(store.epochSeen(), store.epoch(), epoch)) resetEpoch(epoch)
                 else store.rememberEpoch(epoch)
                 store.initializeSyncHead(session.getLong("cursor"))
                 c.notify = me.getBoolean("notify")
-                // Display preview rows never acknowledge the reliable history log.
-                if (hubFeatures(session).contains("recent_snapshot") &&
-                    session.getLong("cursor") > store.cursor() &&
-                    (!store.initialComplete() || session.getLong("cursor") - store.cursor() > 20) &&
-                    store.previewHead() != session.getLong("cursor")) {
-                    try {
-                        store.applyRecent(repo.api.requestCancellable("/recent?limit=50", timeoutMillis = 8_000))
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: ApiException) { if (e.status == 401) throw e }
-                    catch (_: Exception) { /* reliable sync remains authoritative */ }
-                }
                 // Local capture remains independent; denial never deletes its queue.
                 var uploadFailure: Exception? = null
                 var uploadProgress = false
@@ -436,9 +447,10 @@ object SyncEngine {
                     if (!c.upload || !serverUpload || !c.serverUploadAllowed) return null
                     try {
                         val registrations = SimRegistrations(repo.api, c)
-                        for (sim in store.sims())
+                        val sims = store.sims()
+                        if (!realtime) for (sim in sims)
                             registrations.ensure(sim.phone, sim.label, sim.sub)
-                        val candidates = store.uploadCandidates(0)
+                        val candidates = store.uploadCandidates(0, realtime)
                         val batchCount = uploadBatchCount(
                             candidates.map { it.second.json().toString().toByteArray().size },
                             budget = if (c.lowSpeed || loadingNetwork.slow) 128_000 else 900_000,
@@ -448,7 +460,8 @@ object SyncEngine {
                         if (pending.isEmpty()) return null
                         // Register historical receiver snapshots without rewriting them.
                         for (message in pending.map { it.second }.distinctBy { it.receiver to it.subscriptionId }) {
-                            registrations.ensure(message.receiver, "SIM", message.subscriptionId)
+                            val sim = sims.find { it.phone == message.receiver && it.sub == message.subscriptionId }
+                            registrations.ensure(message.receiver, sim?.label ?: "SIM", message.subscriptionId)
                         }
                         uploadProgress = uploadPending(repo.api, store, pending, enabled = { c.upload && c.serverUploadAllowed })
                         // Retry stale cached registrations once; fresh rejections stay blocked.
@@ -526,7 +539,21 @@ object SyncEngine {
                         // Inventory only feeds display metadata; the next sync retries it.
                     }
                 }
-                var uploaded = false
+                // A live pass may upload after the authoritative policy and epoch
+                // checks. Keep background download-first fairness for large imports.
+                var uploaded = realtime
+                if (realtime) uploadFailure = uploadSlice()
+                // Display preview rows never acknowledge the reliable history log.
+                if (hubFeatures(session).contains("recent_snapshot") &&
+                    session.getLong("cursor") > store.cursor() &&
+                    (!store.initialComplete() || session.getLong("cursor") - store.cursor() > 20) &&
+                    store.previewHead() != session.getLong("cursor")) {
+                    try {
+                        store.applyRecent(repo.api.requestCancellable("/recent?limit=50", timeoutMillis = 8_000))
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: ApiException) { if (e.status == 401) throw e }
+                    catch (_: Exception) { /* reliable sync remains authoritative */ }
+                }
                 if (session.has("global_watermark_id")) {
                     store.updateGlobalWatermark(session.optLong("global_watermark_id"))
                 }
@@ -556,7 +583,7 @@ object SyncEngine {
                                 throw e
                             }
                             val recovered = repo.api.requestCancellable("/me")
-                            store.resetSyncedCache(recovered.getLong("epoch"))
+                            resetEpoch(recovered.getLong("epoch"))
                             store.initializeSyncHead(recovered.getLong("cursor"))
                             continue
                         } catch (e: java.io.IOException) {
@@ -564,7 +591,7 @@ object SyncEngine {
                             throw e
                         }
                     if (epochReset(store.epochSeen(), store.epoch(), data.getLong("epoch"))) {
-                        store.resetSyncedCache(data.getLong("epoch"))
+                        resetEpoch(data.getLong("epoch"))
                         store.initializeSyncHead(repo.api.requestCancellable("/me").getLong("cursor"))
                         continue
                     }
@@ -606,6 +633,7 @@ object SyncEngine {
                             } catch (_: Exception) {
                                 false
                             }
+                        uploadFailure?.let { throw it }
                         c.lastSync = System.currentTimeMillis()
                         c.lastSyncError = ""
                         c.syncHealthy = true
@@ -618,9 +646,6 @@ object SyncEngine {
                                 "同步完成 · 历史短信采集中，自动继续"
                             else "同步完成"
                         if (!realtime && !contactsHealthy) c.status += " · 联系人名称未刷新，下次同步重试"
-                        // Download completed; report the upload failure so the worker backs
-                        // off and retries without having blocked receiving.
-                        uploadFailure?.let { throw it }
                         // Successful bounded work gets a successor, not failure backoff.
                         return@withContext !maintenanceDeferred && !uploadProgress && !analysisMore && !callsMore && !callPagesMore && readsComplete && store.pendingReads().isEmpty() && !(c.upload &&
                             (serverUpload &&
@@ -775,6 +800,7 @@ internal class SimRegistrations(private val api: Api, private val c: Config) {
             "PUT",
             JSONObject().put("phone", phone).put("label", label).put("subscription_id", sub),
         )
+        c.inventoryConfirmedAt = 0
         sent += key
         cached += key
         c.registeredSims = cached
@@ -784,6 +810,7 @@ internal class SimRegistrations(private val api: Api, private val c: Config) {
     fun forgetRejected(receivers: Set<String>): Set<String> {
         val stale = reused.filterValues { it in receivers }
         if (stale.isEmpty()) return emptySet()
+        c.inventoryConfirmedAt = 0
         cached -= stale.keys
         stale.keys.forEach { reused.remove(it) }
         c.registeredSims = cached
@@ -805,6 +832,11 @@ internal class SimRegistrations(private val api: Api, private val c: Config) {
             )
             keys += simRegistrationKey(c.deviceId, sim.phone, sim.label, sim.sub)
         }
+        // An incremental registration is not proof of a complete inventory.
+        // Recheck periodically, even after an empty set, in case the hub was restored.
+        val now = System.currentTimeMillis()
+        if (cached == keys && c.inventoryConfirmedAt > 0 &&
+            now - c.inventoryConfirmedAt in 0 until TimeUnit.HOURS.toMillis(6)) return
         api.requestCancellable("/sims", "PUT", JSONObject().put("sims", array))
         // The hub now knows exactly these rows. Keeping another cached key would let ensure()
         // skip a registration the replacement just deleted.
@@ -814,6 +846,7 @@ internal class SimRegistrations(private val api: Api, private val c: Config) {
         sent.clear()
         sent += keys
         c.registeredSims = cached
+        c.inventoryConfirmedAt = now
     }
 }
 

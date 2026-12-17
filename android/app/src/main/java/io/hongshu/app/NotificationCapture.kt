@@ -132,6 +132,12 @@ internal fun parseSmsNotification(
 ): List<SmsNotification> {
     if (classifySmsNotification(snapshot, smsPackages) != NotificationClass.MESSAGES)
         return emptyList()
+    // A provider clock far in the future must not extend the pairing hold by
+    // hours. Keep the original tuple for deduplication and consent checks.
+    fun pairingTime(raw: Long): Long =
+        if (snapshot.postTime > 0 && snapshot.postTime >= since &&
+            raw > snapshot.postTime && raw - snapshot.postTime > SMS_CLOCK_SKEW_LIMIT)
+            snapshot.postTime else raw
     if (snapshot.lines.isNotEmpty()) {
         // MessagingStyle: a null sender is the device owner's own reply.
         val occurrences = mutableMapOf<String, Int>()
@@ -147,7 +153,7 @@ internal fun parseSmsNotification(
             val occurrence = occurrences.getOrDefault(tuple, 0)
             occurrences[tuple] = occurrence + 1
             SmsNotification(
-                line.first, line.second, line.third,
+                line.first, line.second, pairingTime(line.third),
                 sha256(JSONArray(listOf(snapshot.packageName, snapshot.key, "message", tuple, occurrence)).toString()),
                 counts.getValue(line) > 1 || snapshot.key.isEmpty() || line.third <= 0,
             )
@@ -157,7 +163,7 @@ internal fun parseSmsNotification(
     val sender = (snapshot.title ?: snapshot.conversationTitle)?.trim().orEmpty()
     val timestamp = if (snapshot.whenTime > 0) snapshot.whenTime else snapshot.postTime
     if (body.isEmpty() || sender.isEmpty() || timestamp < since) return emptyList()
-    return listOf(SmsNotification(sender, body, timestamp,
+    return listOf(SmsNotification(sender, body, pairingTime(timestamp),
         sha256(JSONArray(listOf(snapshot.packageName, snapshot.key, "plain", sender, body, timestamp)).toString())))
 }
 

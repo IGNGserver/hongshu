@@ -148,6 +148,12 @@ async function request(path, token, method = "GET", body) {
       ],
     });
     await page.locator(".conversation").first().waitFor({timeout:10000});
+    await page.getByRole("button", { name: "最近入库", exact: true }).click();
+    const arrivals = page.getByRole("dialog", { name: "最近入库" });
+    await arrivals.locator("article").first().waitFor();
+    assert.ok((await arrivals.locator("article").first().textContent()).includes(body));
+    assert.equal(await arrivals.locator("article img").count(), 0);
+    await arrivals.getByRole("button", { name: "关闭" }).click();
     await page.locator(".conversation").first().click();
     await page.locator(".bubble").first().waitFor();
     assert.equal(await page.locator(".conversation .avatar svg").count(), 1);

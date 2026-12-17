@@ -41,7 +41,8 @@
 
 | 场景 | 必须原子的写入 |
 | --- | --- |
-| 广播入库 | `broadcast_inbox` 插入 + 采集游标推进 |
+| 广播暂存 | 在身份锁内检查代次、权限与容量，单条插入 `broadcast_inbox` |
+| 广播消费 | 每条在身份锁内重新取行，采集账本、去重或加入 outbox、删除暂存行同一事务提交。异常回滚后只更新该行失败次数 |
 | 进入上传队列 | `outbox` 插入 + 采集侧去重状态 |
 | 上传确认 | `outbox` 删除（按 key+fingerprint）+ `upload_fingerprints` 记录 |
 | 已读提交 | `conversation_reads` 推进 + `read_outbox` 消费 + `local_conversation_heads` 更新 |

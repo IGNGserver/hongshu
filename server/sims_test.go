@@ -109,3 +109,34 @@ func TestSimInventoryRejectsMalformedSets(t *testing.T) {
 		t.Fatalf("malformed full set changed the inventory: %v", got)
 	}
 }
+
+func TestSIMWritesOnlyAdvanceRevisionOnChange(t *testing.T) {
+	a, _ := newApp(testDB(t), "http://localhost:8080", "1", "", "")
+	c := apiTest{t: t, a: a}
+	phone := c.call("POST", "/api/login", "", map[string]string{"password": "1", "kind": "android"}, 200)
+	auth := phone["token"].(string)
+	rev := func() float64 { return c.call("GET", "/api/me", auth, nil, 200)["metadata_revision"].(float64) }
+	check := func(body any, delta float64) {
+		t.Helper()
+		before := rev()
+		c.call("PUT", "/api/sims", auth, body, 200)
+		if got := rev() - before; got != delta {
+			t.Fatalf("metadata change %v, want %v", got, delta)
+		}
+	}
+	set := func(rows ...simRegistration) any { return map[string]any{"sims": append([]simRegistration{}, rows...)} }
+	x, y := simRegistration{"5550110", "A", 1}, simRegistration{"5550111", "B", 2}
+	check(set(), 0)
+	check(x, 1)
+	check(x, 0)
+	check(set(x, y), 1)
+	check(set(y, x), 0)
+	check(y, 0)
+	y.Label = "C"
+	check(set(x, y), 1)
+	y.SubscriptionID++
+	check(y, 1)
+	check(set(y), 1)
+	check(set(), 1)
+	check(set(), 0)
+}

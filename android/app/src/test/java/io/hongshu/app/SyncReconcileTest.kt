@@ -168,6 +168,25 @@ class SyncReconcileTest {
         assertTrue(config.registeredSims.isEmpty())
     }
 
+    @Test fun onlyConfirmedFullInventorySkipsUntilRecheck() = runBlocking {
+        suspend fun refresh() = SimRegistrations(Api(config), config).replaceAll(emptyList())
+        status.set(503)
+        assertTrue(runCatching { refresh() }.isFailure)
+        assertEquals(0L, config.inventoryConfirmedAt)
+        status.set(200)
+        refresh()
+        val afterConfirmation = requests.size
+        refresh()
+        assertEquals(afterConfirmation, requests.size)
+        config.inventoryConfirmedAt -= 7 * 3600_000L
+        refresh()
+        assertEquals(afterConfirmation + 1, requests.size)
+        SimRegistrations(Api(config), config).ensure("+15550101001", "SIM", 7)
+        assertEquals(0L, config.inventoryConfirmedAt)
+        refresh()
+        assertEquals(afterConfirmation + 3, requests.size)
+    }
+
     @Test fun failedReadReceiptIsRetriedWithDisplayedIdAndDoesNotConsumeNewerRead() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "receipt-network-${java.util.UUID.randomUUID()}.db"

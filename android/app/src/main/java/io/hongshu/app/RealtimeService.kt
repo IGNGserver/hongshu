@@ -49,6 +49,8 @@ class RealtimeService : Service() {
     private var foreground = false
     private var watchingNetwork = false
     private var delivery: RealtimeDeliveryRunner? = null
+    private var fallbackWork: Job? = null
+    private var snapshot: DeliverySnapshot? = null
     private var transportHealth = ConnectionHealth()
     private var foregroundAttempts = 0
     private var foregroundRetry: Job? = null
@@ -95,6 +97,7 @@ class RealtimeService : Service() {
             .setSmallIcon(R.drawable.ic_hongshu)
             .setContentTitle("鸿枢实时同步")
             .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -112,8 +115,15 @@ class RealtimeService : Service() {
 
     private fun refreshHealth() {
         if (destroyed) return
-        val value = transportHealth.copy(detail = deliveryDetail(transportHealth,
-            delivery?.health?.value ?: DeliveryHealth(), android.os.SystemClock.elapsedRealtime() + 1))
+        val live = delivery?.health?.value ?: DeliveryHealth()
+        val config = Config(this)
+        val state = snapshot?.status(config.upload, config.serverUploadAllowed,
+            hasPermission(this, Manifest.permission.RECEIVE_SMS), config.captureFailure)
+            ?: "正在检查本机队列"
+        val connection = if (state.isNotEmpty() && live.error.isEmpty() && live.captureError.isEmpty())
+            transportHealth.detail
+        else deliveryDetail(transportHealth, live, android.os.SystemClock.elapsedRealtime() + 1)
+        val value = transportHealth.copy(detail = if (state.isEmpty()) connection else "$state · $connection")
         if (RuntimeHealth.connection.value == value) return
         RuntimeHealth.connection.value = value
         if (
@@ -132,6 +142,11 @@ class RealtimeService : Service() {
         if (delivery != null) return
         val app = applicationContext
         val runner = RealtimeDeliveryRunner(scope,
+            drain = {
+                withContext(Dispatchers.IO) {
+                    withDeliveryWakeLock(app) { drainIncomingSms(app) }
+                }
+            },
             synchronize = {
                 withDeliveryWakeLock(app) { SyncEngine.run(app, realtime = true) }
             },
@@ -154,7 +169,12 @@ class RealtimeService : Service() {
                     config.syncHealthy = false
                     config.status = syncFailureReason(error)
                     config.lastSyncError = config.status
-                    enqueueSyncOnly(app)
+                }
+                // A stuck scheduler must not prevent the live retry timer from starting.
+                if (fallbackWork?.isActive != true) fallbackWork = scope.launch(Dispatchers.IO) {
+                    try { enqueueSyncOnly(app) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* periodic sync is still scheduled */ }
                 }
                 if (error is ApiException && error.status == 401 && Config(app).token.isEmpty())
                     stopConnection("凭据失效，请重新连接中枢；周期同步等待重新授权")
@@ -166,6 +186,17 @@ class RealtimeService : Service() {
         delivery = runner
         RealtimeDelivery.attach(runner)
         scope.launch { runner.health.collect { refreshHealth() } }
+        scope.launch {
+            Store.changes.collect {
+                do {
+                    snapshot = withContext(Dispatchers.IO) {
+                        runCatching { Store(app).use { it.deliverySnapshot() } }.getOrNull()
+                    }
+                    refreshHealth()
+                    delay(if (snapshot == null) 5_000 else 250)
+                } while (isActive && snapshot == null)
+            }
+        }
         scope.launch {
             while (isActive) {
                 delay(5_000)

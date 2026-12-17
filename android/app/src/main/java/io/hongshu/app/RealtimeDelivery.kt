@@ -37,7 +37,7 @@ internal fun deliveryDetail(transport: ConnectionHealth, delivery: DeliveryHealt
         delivery.pendingSince > 0 && now - delivery.pendingSince >= REALTIME_STALLED_MS ->
             "同步延迟，请查看诊断"
         delivery.pendingSince > 0 -> "正在同步短信"
-        delivery.lastSuccess > 0 -> "短信同步正常"
+        delivery.lastSuccess > 0 -> "拉取同步正常"
         else -> "等待首次短信同步"
     }
     val capture = if (delivery.captureError.isNotEmpty()) " · 收件箱补读异常" else ""
@@ -75,7 +75,10 @@ internal class RealtimeDeliveryRunner(
     private val initialRetryMillis: Long = 0,
     private val retryStarted: () -> Long = { retryMillis },
     private val retryCleared: () -> Unit = {},
+    private val drain: (suspend () -> BroadcastDrain)? = null,
 ) {
+    private val broadcastSignals = Channel<Unit>(Channel.CONFLATED)
+    private var broadcastRetry: Job? = null
     private val syncSignals = Channel<Unit>(Channel.CONFLATED)
     private val captureSignals = Channel<Unit>(Channel.CONFLATED)
     private val version = AtomicLong()
@@ -90,8 +93,18 @@ internal class RealtimeDeliveryRunner(
 
     init {
         if (initialRetryMillis > 0) {
+            broadcastSignals.trySend(Unit)
             retry = scope.launch { delay(initialRetryMillis); request() }
         }
+    }
+
+    // A bounded pass timing out must not permanently stop the actor. Preserve
+    // cancellation of the service itself, including a parent timeout.
+    private suspend fun <T> pass(block: suspend () -> T): T = try {
+        block()
+    } catch (e: TimeoutCancellationException) {
+        currentCoroutineContext().ensureActive()
+        throw java.io.IOException("Delivery timeout", e)
     }
 
     private val syncJob = scope.launch {
@@ -99,7 +112,7 @@ internal class RealtimeDeliveryRunner(
             val ticket = version.get()
             mutableHealth.update { it.copy(startedAt = clock()) }
             try {
-                val complete = synchronize()
+                val complete = pass(synchronize)
                 retry?.cancel()
                 retryCleared()
                 mutableHealth.update {
@@ -127,10 +140,36 @@ internal class RealtimeDeliveryRunner(
         }
     }
 
+    // Independent of a stalled provider, HTTP, or WorkManager. New arrivals can
+    // interrupt the failed-row retry delay without creating one timer per row.
+    private val broadcastJob = scope.launch {
+        val consume = drain ?: return@launch
+        for (signal in broadcastSignals) {
+            broadcastRetry?.cancel()
+            val page = try {
+                pass(consume)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (page != null && page.completed > 0) request()
+            if (page?.more == true) {
+                yield()
+                broadcastSignals.trySend(Unit)
+            } else if (page == null || page.retry) {
+                broadcastRetry = scope.launch {
+                    delay(retryMillis)
+                    broadcastSignals.trySend(Unit)
+                }
+            }
+        }
+    }
+
     private val captureJob = scope.launch {
         for (signal in captureSignals) {
             try {
-                capture()
+                pass(capture)
                 mutableHealth.update { it.copy(captureError = "") }
             } catch (e: CancellationException) {
                 throw e
@@ -149,7 +188,10 @@ internal class RealtimeDeliveryRunner(
             if (it.pendingSince == 0L) it.copy(pendingSince = clock()) else it
         }
         syncSignals.trySend(Unit)
-        if (capture) captureSignals.trySend(Unit)
+        if (capture) {
+            broadcastSignals.trySend(Unit)
+            captureSignals.trySend(Unit)
+        }
     }
 
     // Keep the earliest deadline: bursts must not postpone a held notification forever.
@@ -189,6 +231,9 @@ internal class RealtimeDeliveryRunner(
     fun close() {
         closed.set(true)
         syncSignals.close()
+        broadcastSignals.close()
+        broadcastJob.cancel()
+        broadcastRetry?.cancel()
         captureSignals.close()
         syncJob.cancel()
         captureJob.cancel()

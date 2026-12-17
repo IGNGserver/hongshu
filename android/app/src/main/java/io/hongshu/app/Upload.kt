@@ -60,10 +60,15 @@ internal suspend fun uploadPending(
     if (pending.isEmpty() || !enabled()) return false
     val safe = store.prepareUpload(pending)
     if (safe.isEmpty()) return false
+    store.deliveryMark("upload_attempt")
     val response = try {
         request(safe)
     } catch (e: ApiException) {
-        if (e.status != 400 || e.code != "invalid_message") throw e
+        if (e.status != 400 || e.code != "invalid_message") {
+            store.deliveryMark("upload_failure")
+            Store.changes.value++
+            throw e
+        }
         // An old hub rejects the whole batch. Isolate the rejected row without
         // discarding valid neighbours, or treating a network/protocol failure as bad SMS.
         if (safe.size == 1) {
@@ -74,9 +79,22 @@ internal suspend fun uploadPending(
         val first = uploadPending(api, store, safe.take(middle), enabled, request)
         val second = uploadPending(api, store, safe.drop(middle), enabled, request)
         return first || second
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        store.deliveryMark("upload_failure")
+        Store.changes.value++
+        throw e
     }
-    val acks = uploadAcks(safe, response.getJSONArray("acks"))
-    store.acknowledgeUploads(acks.filter { it.error.isEmpty() })
+    val acks = try {
+        uploadAcks(safe, response.getJSONArray("acks"))
+    } catch (e: Exception) {
+        store.deliveryMark("upload_failure")
+        Store.changes.value++
+        throw e
+    }
+    store.acknowledgeUploads(acks.filter { it.error.isEmpty() },
+        response.optLong("received_at"), response.optLong("committed_at"))
     acks.filter { it.error.isNotEmpty() }.forEach { store.block(it.key, it.error, it.fingerprint) }
     return true
 }

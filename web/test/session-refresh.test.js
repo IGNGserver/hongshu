@@ -498,3 +498,44 @@ test("WebSocket reconnect backoff is bounded and jitter stays inside each window
   assert.equal(run(ctx, "wsBackoff(20,1)"), 30000);
   assert.equal(run(ctx, "countsBackoff(20)"), 30000);
 });
+
+test("failed refresh retries with the original arrival boundary even at an idle head", async () => {
+  const ctx = runtime();
+  run(ctx, `
+    timers=[]; setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length};
+    clearTimeout=()=>{}; first=true; notices=[];
+    surfaceArrivedOtpAndFallbackNotice=cursor=>notices.push(cursor);
+    api=async p=>{
+      if(p==='/me')return {...state.me,cursor:201};
+      if(p.startsWith('/conversations')){
+        if(first){first=false;throw Error('unavailable')}
+        return {conversations:[]};
+      }
+      return metadata(p);
+    };
+  `);
+  await assert.rejects(run(ctx, "catchUp()"), /unavailable/);
+  assert.equal(run(ctx, "state.cursor===201 && state.arrivalStart===200 && state.inboxDirty"), true);
+  assert.equal(run(ctx, "timers[0].ms"), 1000);
+  await run(ctx, "timers[0].fn()");
+  await run(ctx, "catchUp()");
+  assert.equal(run(ctx, "notices.join()"), "200");
+  assert.equal(run(ctx, "state.arrivalStart===null && !state.inboxDirty"), true);
+  assert.equal(run(ctx, "loadingDiagnostics().stages.some(x=>x.stage==='refresh_failed')"), true);
+});
+
+test("cancelled arrivals coalesce, but never cross restore epochs", async () => {
+  for (const reset of [true, false]) {
+    const ctx = runtime();
+    run(ctx, `
+      notices=[]; next={...state.me,cursor:201};
+      surfaceArrivedOtpAndFallbackNotice=c=>notices.push(c);
+      api=async p=>p==='/me'?next:metadata(p);
+      refreshInbox=async()=>false;
+    `);
+    await run(ctx, "catchUp()");
+    run(ctx, `next={...next,cursor:202,epoch:${reset ? 2 : 1}};refreshInbox=async()=>true;setDetailOpen=()=>{};`);
+    await run(ctx, "catchUp()");
+    assert.equal(run(ctx, "notices.join()"), reset ? "" : "200");
+  }
+});

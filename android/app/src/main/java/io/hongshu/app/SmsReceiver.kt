@@ -68,13 +68,12 @@ internal fun persistIncomingSms(
     generation: Long,
     receivedAt: Long,
     databaseName: String = "hongshu.db",
-    enforceGeneration: Boolean = true,
 ): Boolean =
     synchronized(identityLock) {
         val config = Config(context)
         if (
             !config.upload ||
-                (enforceGeneration && config.captureGeneration != generation) ||
+                config.captureGeneration != generation ||
                 !hasPermission(context, Manifest.permission.RECEIVE_SMS)
         )
             return@synchronized false
@@ -127,21 +126,35 @@ internal suspend fun saveAndScheduleIncomingSms(
     }
 }
 
-internal fun drainIncomingSms(context: Context, databaseName: String = "hongshu.db"): Int {
-    val queued = Store(context, databaseName).use { it.queuedBroadcasts() }
-    var completed = 0
-    for (item in queued) {
-        val saved = try {
-            persistIncomingSms(context, item.message, item.generation, item.receivedAt, databaseName, enforceGeneration = false)
-        } catch (_: Exception) {
-            Store(context, databaseName).use { it.retryBroadcast(item.id) }
-            break
+internal data class BroadcastStats(val count: Int = 0, val failed: Int = 0, val oldest: Long = 0)
+internal data class BroadcastDrain(val completed: Int = 0, val remaining: BroadcastStats = BroadcastStats()) {
+    val more get() = remaining.count > remaining.failed
+    val retry get() = remaining.failed > 0
+}
+
+// Fence this page across pauses and rebinds. Already accepted records remain
+// durable across a pause, like outbox rows. A different hub cannot inherit them.
+internal fun drainIncomingSms(context: Context, databaseName: String = "hongshu.db"): BroadcastDrain {
+    val config = Config(context)
+    val generation = config.captureGeneration
+    fun allowed() = config.upload && config.captureGeneration == generation &&
+        hasPermission(context, Manifest.permission.RECEIVE_SMS)
+    if (!allowed()) return BroadcastDrain()
+    Store(context, databaseName).use { store ->
+        var completed = 0
+        for (id in store.broadcastPage()) {
+            synchronized(identityLock) {
+                if (!allowed()) return BroadcastDrain(completed)
+                try {
+                    if (store.consumeBroadcast(id)) completed++
+                } catch (_: Exception) {
+                    // The transaction rolled back. Rotate this row behind fresh work.
+                    store.retryBroadcast(id)
+                }
+            }
         }
-        if (!saved) break
-        Store(context, databaseName).use { it.deleteBroadcast(item.id) }
-        completed++
+        return BroadcastDrain(completed, store.broadcastStats())
     }
-    return completed
 }
 
 class SmsReceiver : BroadcastReceiver() {
@@ -164,15 +177,33 @@ class SmsReceiver : BroadcastReceiver() {
             return
         }
         try {
-            retryLockedDatabase {
-                Store(app).use { it.enqueueBroadcast(message, generation, receivedAt) }
+            val accepted = retryLockedDatabase {
+                synchronized(identityLock) {
+                    val config = Config(app)
+                    if (!config.upload || config.captureGeneration != generation ||
+                        !hasPermission(app, Manifest.permission.RECEIVE_SMS)) return@synchronized false
+                    Store(app).use { it.enqueueBroadcast(message, generation, receivedAt) }
+                    config.captureFailure = CaptureFailure.NONE
+                    true
+                }
             }
+            if (!accepted) return
         } catch (_: Exception) {
             Config(app).captureFailure = CaptureFailure.STORAGE
             return
         }
-        // The accepted broadcast is durable before onReceive returns. CaptureWorker drains a
-        // bounded page; realtime/WorkManager scheduling is only a hint and never owns the data.
-        requestCapture(app)
+        // The row is durable before return. Hold the receiver only for scheduling.
+        val pending = goAsync()
+        // A stuck scheduler must not hold the receiver past its execution budget.
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val finished = java.util.concurrent.atomic.AtomicBoolean()
+        val finish = Runnable { if (finished.compareAndSet(false, true)) pending?.finish() }
+        handler.postDelayed(finish, 5_000)
+        requestCapture(app).invokeOnCompletion { error ->
+            if (error != null && Config(app).captureGeneration == generation)
+                Config(app).captureFailure = CaptureFailure.SCHEDULING
+            handler.removeCallbacks(finish)
+            finish.run()
+        }
     }
 }
