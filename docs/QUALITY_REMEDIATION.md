@@ -159,3 +159,7 @@
 | 真实浏览器 | R2 Web 拆模块、双标签登录/退出、旧 SW 升级、滚动焦点、真实通知点击 | 读源码级回归（123 项 Node 测试）、DOM-free 逻辑测试、生产构建校验 | `npx playwright install` 后运行 `scripts/browser-smoke.cjs` 与本地联系人 smoke |
 | Docker daemon | O4 镜像构建、Compose 启动/迁移/备份/恢复/升级演练、多架构镜像 | 真实 MySQL 上的迁移+备份+恢复演练、21 项运维用例、归档源文件存在性检查 | 具备 Docker 的宿主机执行 `docker compose` 全流程 |
 | 真实 Push 服务 / 外部 AI 端点 | 端到端投递与真实模型分类 | 合成传输下的豁免/重试/永久 4xx/熔断用例 | 配置真实 VAPID 与 AI 端点并观察 `/api/ops` |
+
+## 2026-12-18 发布流水线更新
+
+O5 的“release 固定要求 7 个 required check 全在发布提交上”已改为按证据范围校验：CI 先按可信 base/head diff 运行受影响组件，缺失 base、未知路径、共享协议/数据库/脚本/workflow 变更回到全量；发布准备按上一已公开 Release 到目标提交的累计变更，核对实际改变每个组件的最新提交上的 CI 检查。缺历史或无法确定时，要求全部必需检查落在发布提交上。Release 仍并行执行 Go/Web、Android 签名和镜像构建/扫描，Go/Web 与 Android 构建 job 只读、镜像 job 仅为 staging 拥有包写权限，最终 `publish` 才拥有 Release/镜像发布写权限；镜像只构建一次并扫描最终 digest 的 amd64/arm64 清单，APK 增加版本和证书指纹核对。官网改由独立 `workflow_run` 触发并绑定 Release 提交，不再阻塞更新清单。实测与未验证项见 `docs/VALIDATION.md` 的 2026-12-18 记录。

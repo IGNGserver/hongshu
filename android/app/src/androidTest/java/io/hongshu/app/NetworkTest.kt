@@ -416,18 +416,19 @@ class NetworkTest {
                             }
                         val keys = records.map { "provider:${it.first}" }
                         try {
-                            store.captureProviders(records, false)
                             // Cancelling work in withConfig does not stop every background sync:
                             // a CaptureWorker that is already running finishes its blocking body
                             // and enqueues a SyncWorker once it sees this test's upload switch and
                             // queue, that worker chains successors while the queue is non-empty,
                             // and syncNow() enqueues asynchronously. Each such pass drains one more
                             // batch between two rounds (seen on API 28 as exactly 200 rows
-                            // fewer than expected). Holding the sync mutex makes such a worker
-                            // wait instead, so every batch counted here is one of these runs.
+                            // fewer than expected). Lock before seeding the queue so a worker
+                            // cannot drain it between capture and the first explicit round.
                             runBlocking {
                                 identityMutex.withLock {
                                     try {
+                                        store.captureProviders(records, false)
+                                        assertEquals(2005, store.pendingCount())
                                         for (round in 1..21) {
                                             assertFalse(SyncEngine.runLocked(context))
                                             assertEquals((2005 - round * 100).coerceAtLeast(0), store.pendingCount())

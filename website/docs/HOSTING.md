@@ -24,14 +24,12 @@
 
 `website.yml` 在这些时机运行：
 
-- `push` 到 `main` 且改动涉及 `website/**`：检查并部署；
-- `Release` 工作流创建完 GitHub Release 后发送 `repository_dispatch`（`release-published`）：
-  从检出的 `VERSION` 重新生成官网版本号、安装命令和固定版本文档链接，再部署；
+- `push` 到 `main` 且改动涉及 `website/**`：检查；只有当当前 `VERSION` 对应的 tag 是 `main` 祖先且已有已公开 Release 时才部署，否则只检查并等待发布；
+- `Hongshu release` 工作流成功后的 `workflow_run`：下载该次发布上传的 `release-publication` 元数据，检出发布提交，校验 `VERSION`、tag 指向和已公开 Release 后，以该发布 tag/提交对应的源码部署；
 - `pull_request`：只跑静态检查，不部署；
-- `workflow_dispatch`：手动检查与部署。
+- `workflow_dispatch`：手动检查；仅当当前 `VERSION` 已有已公开 Release 时部署。
 
-`release: published` 不能用于这条链路：Release 由 `GITHUB_TOKEN` 创建时，GitHub 不会为它触发新的工作流；
-`repository_dispatch` 是例外。
+发布工作流不再发送 `repository_dispatch`。`workflow_run` 与更新清单的 `workflow_run` 相互独立，官网失败不会阻塞已完成的 feed。Release 由 `GITHUB_TOKEN` 创建时不会触发普通 `release` 工作流，因此这里也不依赖 `release: published`。
 
 需要两个 repository secrets：
 
@@ -45,7 +43,7 @@
 
 ## 发布与回滚
 
-- 正常发布：合并到 `main` 或发布新 Release，工作流自动部署；
+- 正常发布：`main` 的官网改动（当前 `VERSION` 已公开）或 `Hongshu release` 成功后，工作流自动部署；
 - 回滚：Cloudflare Pages 项目 → Deployments 选择上一个成功部署恢复；
 - 首次部署完成后在部署记录里补记 deployment ID，并以它作为回滚点；
 - 域名变更：修改 DNS 前记录原值；当前是 proxied CNAME `hongshu.igng.net` → `hongshu-website.pages.dev`，

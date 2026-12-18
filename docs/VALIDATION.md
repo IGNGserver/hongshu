@@ -1,3 +1,40 @@
+# 2026-12-18 发布流水线并行化、范围快检与官网独立发布
+
+基线 `e3808be38cc0e39ef78e62571078adbf8a8ea61c`（`v0.2.0-alpha.29`），本地任务分支
+`ci/release-parallel-gates`。本轮不改版本号、tag、Release、生产部署或数据库。
+
+## 改动与门禁
+
+- CI 新增 `scope` job：PR 按 base/head 的 merge-base、main push 按 `before..sha` 分类；缺 base/head、无法判断祖先、未知路径、共享协议/迁移/脚本/workflow 变化回到全部 job。纯文档、官网、`VERSION` 与发布说明只跑 `verify`。
+- Android 先由 `android-build` 一次性执行单测、lint、debug APK 和 androidTest APK 构建并上传带 SHA256SUMS 的产物；API 28/33/35 矩阵只下载、核对校验和并安装预构建 APK，运行 `scripts/android-instrument.sh`。保留三个 API 的 instrumentation 覆盖。
+- Release 拆成 `prepare`、`server-web`、`android`、`image`、`publish` 并行 job；Go/Web 与 Android 构建 job 只有读权限，`image` 只为推送 staging 拥有 `packages: write`，只有 `publish` 拥有 `contents: write`、`packages: write` 与发布写权限。`prepare` 先核对 tag/VERSION/main 祖先、按上一已公开 Release 累计变更映射到最新组件提交的 CI 证据，并在无历史或未知变更时要求全部检查落在发布提交上；若发布提交有完整成功 CI，也接受该更强证据。`prepare` 还执行 `verify-repository.sh`。
+- 镜像只由 `image` job 构建一次多架构 staging；Trivy 扫描最终 digest 的 amd64 与 arm64 两个平台；`publish` 只复用该 digest，通过 `RELEASE_IMAGE_DIGEST` 传入 `scripts/publish-release.sh`，不再另构建镜像。没有草稿且只有一个无日志版本 tag 时提前阻止。
+- 签名 APK 在 Android job 用 `scripts/verify-android-release.py` 核对包名、版本名、按 `VERSION` 计算的 versionCode 与 `android/release-signing-cert.sha256` 中的发布证书 SHA-256。
+- `publish` 校验 APK/部署归档的 SHA256SUMS 与镜像 digest，确认两项资产后沿用原草稿、不可变 tag、恢复日志与 latest 前进规则。官网改为独立的 Release `workflow_run`，不再阻塞 feed；官网发布读取 `release-publication` 元数据并固定到发布提交，`main` 官网改动只有在当前 `VERSION` 已公开时才部署。
+
+## 本地实际验证
+
+| 检查 | 结果 |
+| --- | --- |
+| `actionlint .github/workflows/*.yml` | 通过 |
+| `bash -n scripts/android-instrument.sh scripts/publish-release.sh scripts/verify-repository.sh` | 通过 |
+| `PYTHONDONTWRITEBYTECODE=1 bash scripts/verify-repository.sh` | 通过；23 项运维测试、12 项新流程测试 |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_update_feed.py'` | 12 项通过 |
+| `cd server && go test -race -count=1 ./... && go vet ./... && go build -trimpath` | 通过（Go 1.26.11；未设置 `TEST_MYSQL_DSN`，真实 MySQL 集成用例未执行） |
+| `cd web && npm ci && npm test && npm run check && npm run build` | 129 项测试通过，检查与生产构建通过（Node 24.18；未安装浏览器运行 PWA smoke） |
+| `cd android && ./gradlew --no-daemon ... :app:assembleDebug :app:assembleDebugAndroidTest` | 通过（Gradle 8.11.1、JDK 17）；确认输出路径和测试 APK 包名 `io.hongshu.app.test`；未跑 API 模拟器、单测和 lint |
+| 公开 `v0.2.0-alpha.29` APK 实测 `scripts/verify-android-release.py` | 通过；错误证书被拒绝 |
+| `python3 website/scripts/check-site.py` | 通过，10 个文件、182 KB |
+| `python3 scripts/release_scope.py --head e3808be... --previous v0.2.0-alpha.28` + `release_evidence.py` | 通过；按组件证据时发现历史上 main 的 `android (28)` 失败，按完整发布提交证据（run 50182498121）通过 |
+| `git diff --check` | 通过 |
+
+## 未在本机验证
+
+- 未触发任何 GitHub Actions 运行、tag、Release、部署或生产凭据测试；多架构镜像构建、远程 digest Trivy 扫描、GitHub artifact 传递、API 28/33/35 新安装脚本、官网站点 `workflow_run` 与 Cloudflare 发布仍需 Dot 做 GitHub 验收。
+- 本机未设置 `TEST_MYSQL_DSN`，未跑真实 MySQL 集成与迁移演练；未安装 Playwright 浏览器，未跑浏览器/PWA smoke。
+- 未跑 Android 单测、lint 和真机/模拟器 instrumentation；保留为 CI 门禁。
+- 未改变分支保护、CODEOWNERS、签名密钥、tag/Release 权限和生产部署凭据。
+
 # 2026-11-12 发布 v0.2.0-alpha.25
 
 - PR [#106](https://github.com/IGNGserver/hongshu/pull/106) 已 squash 合并到 `main`，合并提交 `eda40956e04e305ea96d743e6f2c8cb1730af144`。

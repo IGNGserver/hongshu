@@ -60,4 +60,5 @@ PATH="$HOME/.local/bin:$PATH" wt done 短信同步系统 <task-slug>
 ```
 
 `main` 受保护，必须经用户授权的 PR，并满足 `verify` 检查；合并后 `.github/workflows/website.yml`
-自动部署到 Cloudflare Pages。回滚细节见 [`HOSTING.md`](HOSTING.md)。
+在官网改动且当前版本已有已公开 Release 时自动部署，Release 成功后也会以发布 tag/提交独立部署。
+回滚细节见 [`HOSTING.md`](HOSTING.md)。

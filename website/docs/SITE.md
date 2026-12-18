@@ -19,7 +19,7 @@
 - 视觉语言采用**暖白瓷面（Warm Alabaster）+ 雾蓝（Mist Blue）+ 柔和拉丝钛金金属边线**，对齐产品 Android/Web 的 Material 3 Expressive 语义令牌（`#0B57D0`、9 边形曲奇服务头像、OTP 时效卡片、双卡设备徽标），同时提供深色工作台主题切换；
 - 首页内置零依赖原生 WebGL 3D 硬件与光路舞台（`site/assets/stage3d.js`），展示多台手机沿柔和光线路径汇入私有中枢并投射至桌面收件箱，配合滚动镜头编排与无 WebGL 环境自动降级；3D 屏幕/顶盖/卡片纹理采用与机身边框同心的圆角盒体（各向异性圆角半径）+ 片段着色器圆角 SDF 透明裁切 + `premultipliedAlpha: true` 合成，浅色模式下中枢顶面采用暖瓷浅钛材质，消除圆角黑边与深色斑块；
 - 内置双端交互工作台（`site/assets/app.js` + `site/assets/data.js`），以 100% 虚构脱敏日常数据演示新验证码同步、设备与双卡筛选、搜索与一键复制验证码、只读通话记录切换、本机通讯录仅本地匹配对比，以及默认智能分类 / 可选 AI 精细分类切换与隐私提示；
-- Cloudflare Pages 项目 `hongshu-website` 绑定正式域名 `hongshu.igng.net`，由 `.github/workflows/website.yml` 在 `main` 合并后自动静态检查并部署。
+- Cloudflare Pages 项目 `hongshu-website` 绑定正式域名 `hongshu.igng.net`，由 `.github/workflows/website.yml` 在 `main` 的官网改动（版本已公开时）或 Release 成功后的独立 `workflow_run` 中自动静态检查并部署。
 
 ## 已定案
 
