@@ -48,6 +48,8 @@ jobs:
 
       - name: Resolve deployment source
         id: resolve
+        # Source is resolved before checkout; website/ does not exist yet.
+        working-directory: .
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}

@@ -323,6 +323,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("Trigger website deploy", release)
         self.assertNotIn("release-published", release)
         self.assertIn("workflow_run:", website)
+        resolve = website.split("- name: Resolve deployment source", 1)[1]
+        resolve = resolve.split("- name: Check out deployment source", 1)[0]
+        self.assertIn("working-directory: .", resolve)
         self.assertIn("run-id: ${{ github.event.workflow_run.id }}", website)
         self.assertIn("DEPLOY_TAG", website)
         self.assertNotIn("repository_dispatch", website)
