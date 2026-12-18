@@ -3,10 +3,10 @@
 本文件只记录鸿枢项目特有的约定。设备级 Git、worktree、冲突处理和安全规范以
 `~/.qoder/coder-rules/global-rules.md` 为准；若本文件与设备级安全条款冲突，以设备级条款为准。
 
-Collaboration: solo
+Collaboration: collaborative
 Default branch: main
 Baseline: main
-Integration: user-authorized PR only
+Integration: PR + required verify; no direct pushes to main
 Release: manual-on-explicit-request
 Validation: `bash scripts/verify-repository.sh`、`git diff --check`、`cd server && go test -race ./... && go vet ./... && go build -o "$HONGSHU_BUILD_DIR/hongshu" .`、`cd web && npm test && npm run check && npm run build`、`cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`、`cd website && python3 scripts/check-site.py`
 Worktree: `~/项目/.wt/短信同步系统/<slug>`
@@ -40,17 +40,26 @@ PATH="$HOME/.local/bin:$PATH" wt new 短信同步系统 <task-slug>
 任务 slug 只能使用 ASCII 字母、数字、点、下划线和连字符；分支使用 `agent/<slug>`、
 `feature/<slug>`、`fix/<slug>` 或 `refactor/<slug>` 等可读前缀。
 
-禁止在主目录 `checkout`、`switch`、修改源码或建立开发提交；禁止使用 `git pull`。最多同时保留两个活跃
-worktree。完成任务后，先确认提交已推送且没有未提交改动，再按设备规范使用 `wt done`；未提交内容或未推送分支不得清理。
+禁止在主目录 `checkout`、`switch`、修改源码或建立开发提交；禁止使用 `git pull`。按设备规范，每台设备在同一仓库最多同时保留两个活跃
+worktree；这不是跨维护者的全局锁。完成任务后，先确认提交已推送且没有未提交改动，再按设备规范使用 `wt done`；未提交内容或未推送分支不得清理。
 
 ## 分支、提交与集成
 
 - `main` 是唯一远端开发基线，所有任务从 `origin/main` 开始。
-- 任务完成后提交并推送任务分支；不得未经用户明确要求创建 PR、合并 `main`、删除远端分支或发布 Release。
+- 授权范围内提交并推送独立任务分支，通过 PR 集成；开草稿与合并是两个独立动作。不要直接推送 `main`，不要删除他人的远端分支。
 - 提交信息使用 Conventional Commits，例如 `feat(android): ...`、`fix(server): ...`、`docs: ...`。
 - 提交说明应解释原因而不只是罗列文件。按设备规范添加 `Assisted-by: <harness>/<model>` trailer；不要添加虚假的 `Co-Authored-By`。
-- PR（由用户要求创建时）必须说明变更目的、影响范围、实际验证命令、已知风险和未完成项。
+- 转正式 PR 时补齐变更目的、实际影响范围、真实验证命令与结果、已知风险和未完成项。
 - 数据库结构变更必须带可回滚/可审计的迁移，并说明已有部署的数据迁移路径；不得把生产数据库凭据写入代码、文档、测试夹具或日志。
+
+## 多人协作与维护权限
+
+- `@IGNGserver` 是仓库所有者；`@huihiya` 接受邀请后以仓库 Write 权限协作，与计然相同，不授予仓库管理、设备或生产访问权限。双方均可推各自分支、提 PR，并按仓库规则合并。CODEOWNERS 同列双方。
+- **并行提 PR，串行合并。** 派任务前只读刷新远端，检查开放 PR（含草稿）和活跃 Issue。草稿 PR 里写负责人、分支、预计改动范围、共享契约及依赖；还没有 PR 时可在 Issue 认领，有 PR 后链接，不重复维护全仓清单。扩大范围或碰新契约时再查并更新，转正式 PR 前核对实际 diff。
+- 同一文件不等于冲突，不因对方在做、或 `main` 前进，就延迟提交或提 PR。只有行为重叠、真实依赖或集成冲突才排序；记录冲突点、先行 PR 和解阻人，其余工作继续。
+- 多方共同依赖的 API、同步事件、数据库结构或认证语义，由一位维护者先在小 PR 写明兼容性、默认行为、样例和契约测试。各端可以按同一份契约并行开发；依赖它的 PR 在集成前等契约合入，不要求所有工作先停。
+- 每次合并单独复核当前 `main`、PR 的准确 head、绿灯 `verify` 和未解决的审阅对话；有真实冲突或分支保护要求时才同步并重跑受影响检查。维护者一般可在门禁通过后按仓库流程合并自己的 PR；涉及同步协议、迁移、凭据、签名或发版工作流，应先请另一维护者复核。不扩大 Agent 合并授权。
+- 每个版本由一位维护者负责升版、发版说明和 tag；独立功能 PR 不争同一版本。现有发布规范不变，合并不会自动发版或部署；生产迁移和部署仍各按对应授权流程执行。不得移动或删除已创建的 `v*` 版本 tag。
 
 ## 验证
 
@@ -82,7 +91,7 @@ Go 构建命令：`cd server && go build -trimpath -o "$HONGSHU_BUILD_DIR/hongsh
 - stable：不带预发布后缀的正式 SemVer，例如 `1.0.0`。
 
 所有带 `-alpha.N`、`-beta.N`、`-rc.N` 的 GitHub Release 都必须标记 **Pre-release**；stable
-Release 必须由用户明确要求。日常开发不自动递增版本、不创建 tag、不创建 Release；本轮不创建正式 Release。
+Release 必须由用户明确要求。日常开发不自动递增版本、不创建 tag、不创建 Release。
 
 ## 官网（website/）
 
