@@ -59,10 +59,11 @@ if pathlib.Path(sys.argv[0]).name=='docker':
   pathlib.Path(args[args.index('--metadata-file')+1]).write_text(json.dumps({'containerimage.digest':digest}));save()
  elif args[:3]==['buildx','imagetools','create']:
   tag=args[args.index('-t')+1].split(':')[-1]
+  created_digest=next((value.split('@',1)[1] for value in args if '@sha256:' in value),digest)
   s['promotions'].append(tag)
   if s.get('fail_once') and tag.startswith('v'):
    s['fail_once']=False;save();sys.exit(1)
-  s['tags'][tag]=digest;save()
+  s['tags'][tag]=created_digest;save()
  else:sys.exit(2)
 else:
  if args[:1]==['api']:
@@ -176,7 +177,7 @@ class Operations(unittest.TestCase):
         self.assertNotEqual(0,self.run_publish())
         self.update(tags={},outage=True)
         self.assertNotEqual(0,self.run_publish())
-        self.assertEqual(1,json.loads(self.state.read_text())['builds'])
+        self.assertEqual(0,json.loads(self.state.read_text())['builds'])
 
     def test_existing_matching_tags_can_publish_without_overwrite(self):
         self.update(tags={'0.1.0-alpha.99':'sha256:'+'a'*64,
@@ -195,6 +196,22 @@ class Operations(unittest.TestCase):
         self.assertEqual(1,state['builds'])
         self.assertEqual('published',state['release'])
         self.assertEqual([],state['promotions'])
+
+    def test_prebuilt_scanned_digest_skips_rebuild(self):
+        env=dict(self.env, RELEASE_IMAGE_DIGEST='sha256:'+'d'*64)
+        self.assertEqual(0,self.run_publish(env))
+        state=json.loads(self.state.read_text())
+        self.assertEqual(0,state['builds'])
+        self.assertEqual('published',state['release'])
+        self.assertEqual('sha256:'+'d'*64,state['tags']['0.1.0-alpha.99'])
+        self.assertEqual('sha256:'+'d'*64,state['tags']['v0.1.0-alpha.99'])
+
+    def test_invalid_prebuilt_digest_is_rejected_before_publication(self):
+        env=dict(self.env, RELEASE_IMAGE_DIGEST='not-a-digest')
+        self.assertNotEqual(0,self.run_publish(env))
+        state=json.loads(self.state.read_text())
+        self.assertEqual(0,state['builds'])
+        self.assertIsNone(state['release'])
 
     def test_corrupted_partial_draft_is_not_overwritten(self):
         self.update(fail_once=True);self.assertNotEqual(0,self.run_publish())

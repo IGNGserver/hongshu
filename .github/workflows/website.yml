@@ -10,31 +10,132 @@ on:
     paths:
       - 'website/**'
       - '.github/workflows/website.yml'
-  repository_dispatch:
-    types: [release-published]
+  workflow_run:
+    workflows: ['Hongshu release']
+    types: [completed]
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: website-${{ github.ref }}
+  group: website-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
   cancel-in-progress: false
 
 jobs:
   website:
     name: website
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
         working-directory: website
     steps:
-      - name: Check out repository
+      - name: Download release publication metadata
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-publication
+          path: ${{ runner.temp }}/release-publication
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Resolve deployment source
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+            python3 - "$RUNNER_TEMP/release-publication/release.json" > "$RUNNER_TEMP/resolve.env" <<'PY'
+          import json
+          import re
+          import sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          tag = data.get("tag", "")
+          version = data.get("version", "")
+          sha = data.get("sha", "")
+          if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?", tag):
+              raise SystemExit("invalid release tag in publication metadata")
+          if tag != f"v{version}" or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              raise SystemExit("invalid release publication metadata")
+          print(f"DEPLOY_REF={sha}")
+          print(f"DEPLOY_TAG={tag}")
+          print(f"DEPLOY_VERSION={version}")
+          print("DEPLOY_MODE=release")
+          PY
+            set -a
+            source "$RUNNER_TEMP/resolve.env"
+            set +a
+            cat "$RUNNER_TEMP/resolve.env" >> "$GITHUB_ENV"
+            echo "ref=$DEPLOY_REF" >> "$GITHUB_OUTPUT"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
+            echo "ref=$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "DEPLOY_MODE=pr" >> "$GITHUB_ENV"
+          else
+            echo "ref=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+            echo "deploy=pending" >> "$GITHUB_OUTPUT"
+            echo "DEPLOY_MODE=main" >> "$GITHUB_ENV"
+          fi
+
+      - name: Check out deployment source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # PRs check the pull-request head; pushes and repository_dispatch check main.
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'main' }}
+          ref: ${{ steps.resolve.outputs.ref }}
+          fetch-depth: 0
+
+      - name: Verify website source matches a published release
+        id: alignment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${DEPLOY_MODE:-}" == "release" ]]; then
+            test "$(git rev-parse HEAD)" = "$DEPLOY_REF"
+            test "$(git rev-parse "$DEPLOY_TAG^{commit}")" = "$DEPLOY_REF"
+            test "$(tr -d '[:space:]' < ../VERSION)" = "$DEPLOY_VERSION"
+            test "$(gh release view "$DEPLOY_TAG" --json isDraft --jq '.isDraft')" = false
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          elif [[ "${DEPLOY_MODE:-}" == "main" ]]; then
+            version=$(tr -d '[:space:]' < ../VERSION)
+            tag="v$version"
+            deploy=false
+            if git rev-parse --verify "$tag^{commit}" >/dev/null 2>&1 \
+                && git merge-base --is-ancestor "$tag^{commit}" HEAD; then
+              set +e
+              state=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>"$RUNNER_TEMP/release-view.err")
+              status=$?
+              set -e
+              if [[ "$status" -eq 0 ]]; then
+                if [[ "$state" == false ]]; then
+                  deploy=true
+                else
+                  echo "::notice::Website deployment skipped: $tag is a draft release"
+                fi
+              elif ! grep -Eqi 'release not found|HTTP 404' "$RUNNER_TEMP/release-view.err"; then
+                cat "$RUNNER_TEMP/release-view.err" >&2
+                echo 'Could not verify the published release for the website version' >&2
+                exit 1
+              fi
+            fi
+            echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+            if [[ "$deploy" != true ]]; then
+              echo "::notice::Website deployment skipped: v$version is not a published release yet"
+            fi
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -45,7 +146,7 @@ jobs:
         run: python3 scripts/check-site.py
 
       - name: Check Cloudflare credentials
-        if: github.event_name != 'pull_request'
+        if: steps.alignment.outputs.deploy == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -56,7 +157,7 @@ jobs:
           fi
 
       - name: Deploy to Cloudflare Pages
-        if: github.event_name != 'pull_request'
+        if: steps.alignment.outputs.deploy == 'true'
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -119,9 +119,11 @@ else
   validate_asset_set "$release"
   validate_release_notes "$release_notes"
   existing_digest=absent
+  existing_count=0
   for tag in "$VERSION" "$TAG"; do
     existing=$(inspect "$image:$tag")
     if [[ "$existing" != absent ]]; then
+      existing_count=$((existing_count + 1))
       if [[ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]]; then
         echo 'Existing tag without a recoverable draft; manual reconciliation required' >&2
         exit 1
@@ -133,10 +135,22 @@ else
       existing_digest=$existing
     fi
   done
-  staging="$image:staging-${RELEASE_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-  docker buildx build --push --platform "${HONGSHU_PLATFORMS:-linux/amd64,linux/arm64}" -t "$staging" --metadata-file "$state/image.json" .
-  built_digest=$(jq -er '."containerimage.digest"' "$state/image.json")
-  [[ "$built_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  if [[ "$existing_digest" != absent && "$existing_count" -ne 2 ]]; then
+    echo 'Partial unjournaled version tags require manual reconciliation' >&2
+    exit 1
+  fi
+  if [[ -n "${RELEASE_IMAGE_DIGEST:-}" ]]; then
+    built_digest=$RELEASE_IMAGE_DIGEST
+    [[ "$built_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+      echo 'RELEASE_IMAGE_DIGEST is not a sha256 digest' >&2
+      exit 1
+    }
+  else
+    staging="$image:staging-${RELEASE_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+    docker buildx build --push --platform "${HONGSHU_PLATFORMS:-linux/amd64,linux/arm64}" -t "$staging" --metadata-file "$state/image.json" .
+    built_digest=$(jq -er '."containerimage.digest"' "$state/image.json")
+    [[ "$built_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  fi
   digest=$built_digest
   if [[ "$existing_digest" != absent ]]; then
     digest=$existing_digest

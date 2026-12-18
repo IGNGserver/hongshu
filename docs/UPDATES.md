@@ -20,7 +20,7 @@ Devices persist the response and ETag, normal check deadline (six hours with jit
 
 ## Publication and bootstrap
 
-`Repository update feed` runs after the release workflow succeeds, on published/edited/deleted release events, or via `workflow_dispatch`. The completed-workflow trigger also covers releases created using `GITHUB_TOKEN`, which do not themselves trigger ordinary release workflows. Only a trusted default-branch script executes with write permission. PRs execute offline contract tests only.
+`Repository update feed` runs after the release workflow succeeds, on published/edited/deleted release events, or via `workflow_dispatch`. The completed-workflow trigger also covers releases created using `GITHUB_TOKEN`, which do not themselves trigger ordinary release workflows. Only a trusted default-branch script executes with write permission. PRs execute offline contract tests only. The website is deployed by its own independent `workflow_run`; a website failure must not prevent this feed workflow from running or change its release selection.
 
 Run the workflow manually once after integration to initialize the dedicated `updates` branch from existing public releases. This only publishes metadata; it does not build installers, create a release, change a tag, or deploy the hub. An absent feed is reported as temporarily unavailable rather than triggering an API request storm. The feed is eventually consistent with GitHub's raw-content cache.
 

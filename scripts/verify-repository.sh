@@ -78,3 +78,4 @@ PYCOMPILE
 
 echo "repository verification passed: version $version"
 python3 scripts/test-operations.py
+python3 scripts/test_pipeline.py

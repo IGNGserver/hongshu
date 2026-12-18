@@ -4,7 +4,7 @@
 
 - 产品仓库（唯一事实来源）：<https://github.com/IGNGserver/hongshu>
 - 正式站点：<https://hongshu.igng.net/>（Cloudflare Pages 项目 `hongshu-website`）
-- 部署：`.github/workflows/website.yml` 在 `main` 合并后自动发布
+- 部署：`.github/workflows/website.yml` 在 `main` 的官网改动（且当前 `VERSION` 已有已公开 Release）和 `Hongshu release` 成功后的独立 `workflow_run` 时自动发布；发布触发固定到对应的 Release tag/提交
 
 站点采用**静态架构**（手写语义化 HTML、CSS 与原生 ES Modules / WebGL），不含统计脚本、第三方字体或任何 npm 前端依赖：
 
