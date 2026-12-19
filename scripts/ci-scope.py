@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from change_scope import all_jobs_plan, changed_files, metadata_only_plan, plan_for_files
+from change_scope import JOB_KEYS, all_jobs_plan, changed_files, metadata_only_plan, plan_for_files
 
 
 def main() -> int:
@@ -24,7 +24,7 @@ def main() -> int:
         plan = metadata_only_plan()
     else:
         plan = plan_for_files(files)
-    for key in ("full", "server", "web", "container", "android"):
+    for key in ("full", *JOB_KEYS):
         print(f"{key}={'true' if plan[key] else 'false'}")
     return 0
 

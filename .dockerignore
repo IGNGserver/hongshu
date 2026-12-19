@@ -8,3 +8,4 @@ runtime-data
 **/.gradle
 **/test-results
 web/test
+ios

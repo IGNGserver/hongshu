@@ -2,11 +2,14 @@ import importlib.util
 import json
 import os
 import pathlib
+import plistlib
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -58,23 +61,51 @@ class ChangeScopeTests(unittest.TestCase):
     def test_component_mapping(self):
         self.assertEqual(
             change_scope.plan_for_files(["VERSION", "docs/releases/v1.md", "website/site/index.html"]),
-            {"full": False, "server": False, "web": False, "container": False, "android": False},
+            {"full": False, "server": False, "web": False, "container": False, "android": False, "ios": False},
         )
         self.assertEqual(
             change_scope.plan_for_files(["server/main.go"]),
-            {"full": False, "server": True, "web": False, "container": True, "android": False},
+            {"full": False, "server": True, "web": False, "container": True, "android": False, "ios": False},
         )
         self.assertEqual(
             change_scope.plan_for_files(["web/app.js"]),
-            {"full": False, "server": True, "web": True, "container": True, "android": False},
+            {"full": False, "server": True, "web": True, "container": True, "android": False, "ios": False},
         )
         self.assertEqual(
             change_scope.plan_for_files(["android/app/MainActivity.kt"]),
-            {"full": False, "server": False, "web": False, "container": False, "android": True},
+            {"full": False, "server": False, "web": False, "container": False, "android": True, "ios": False},
         )
         for path in ("protocol/error-codes.v1.json", "db/migrations/001.sql", "scripts/x.py", ".github/workflows/ci.yml", "unknown.txt"):
             with self.subTest(path=path):
-                self.assertTrue(change_scope.plan_for_files([path])["full"])
+                self.assertEqual(change_scope.all_jobs_plan(), change_scope.plan_for_files([path]))
+
+    def test_ios_scope_and_release_isolation(self):
+        metadata = change_scope.metadata_only_plan()
+        self.assertEqual(metadata, change_scope.plan_for_files([]))
+        self.assertEqual(metadata, change_scope.plan_for_files(["ios/README.md", "VERSION"]))
+        for path in ("ios/Hongshu/App.swift", "ios/HongshuTests/T.swift", "ios/App.plist",
+                     "ios/Project.xcconfig", "ios/ci.sh", "ios/tools/fixture.py"):
+            with self.subTest(path=path):
+                self.assertEqual({**metadata, "ios": True}, change_scope.plan_for_files([path]))
+        self.assertEqual({**metadata, "ios": True, "android": True},
+                         change_scope.plan_for_files(["ios/ci.sh", "android/app/build.gradle.kts"]))
+        with tempfile.TemporaryDirectory(prefix="hongshu-ios-scope-") as tmp:
+            root = pathlib.Path(tmp)
+            base = init_repo(root)
+            head = commit(root, "ios/Hongshu/App.swift")
+            for ancestor, tip, expected in (
+                (base, base, metadata),
+                (base, head, {**metadata, "ios": True}),
+                ("0" * 40, head, change_scope.all_jobs_plan()),
+            ):
+                result = run_script(ROOT / "scripts/ci-scope.py", "--mode", "pull_request",
+                                    "--base", ancestor, "--head", tip, cwd=root)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual({key: str(value).lower() for key, value in expected.items()},
+                                 dict(line.split("=", 1) for line in result.stdout.splitlines()))
+            result = run_script(ROOT / "scripts/release_scope.py", "--head", head, "--previous", base, cwd=root)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual({"verify": head}, json.loads(result.stdout)["required"])
 
     def test_ci_scope_uses_trusted_range_and_falls_back_to_full(self):
         with tempfile.TemporaryDirectory(prefix="hongshu-scope-") as tmp:
@@ -87,7 +118,7 @@ class ChangeScopeTests(unittest.TestCase):
             result = run_script(ROOT / "scripts/ci-scope.py", "--mode", "pull_request", "--base", base, "--head", head, cwd=root)
             self.assertEqual(0, result.returncode, result.stderr)
             values = dict(line.split("=", 1) for line in result.stdout.splitlines())
-            self.assertEqual({key: "false" for key in ("full", "server", "web", "container", "android")}, values)
+            self.assertEqual({key: "false" for key in ("full", "server", "web", "container", "android", "ios")}, values)
 
             unknown = commit(root, "unknown/new.txt")
             result = run_script(ROOT / "scripts/ci-scope.py", "--mode", "pull_request", "--base", base, "--head", unknown, cwd=root)
@@ -297,6 +328,147 @@ class InstrumentationScriptTests(unittest.TestCase):
             (apk_dir / "app-debug-androidTest.apk").unlink()
             missing = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
             self.assertNotEqual(0, missing.returncode)
+
+
+class IOSVerificationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = ROOT / "ios/tools/project.py"
+        spec = importlib.util.spec_from_file_location("ios_project", path)
+        cls.ios = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.ios)
+
+    def test_versions_match_android_order_and_reject_invalid_inputs(self):
+        android = AndroidVerificationTests().load_module()
+        current = (ROOT / "VERSION").read_text().strip()
+        versions = ["0.2.0-alpha.30", "0.2.0-alpha.2999", "0.2.0-beta.1", "0.2.0-rc.1",
+                    "0.2.0", "0.2.1-alpha.1", "1.0.0"]
+        for version in [*versions, current]:
+            parsed = self.ios.version_settings(version)
+            code = int(parsed["CURRENT_PROJECT_VERSION"])
+            self.assertEqual(android.expected_version_code(version), code)
+            self.assertEqual(version, parsed["HONGSHU_VERSION"])
+            self.assertEqual(version.split("-")[0], parsed["MARKETING_VERSION"])
+        codes = [int(self.ios.version_settings(v)["CURRENT_PROJECT_VERSION"]) for v in versions]
+        self.assertEqual(sorted(set(codes)), codes)
+        self.assertEqual(codes[0], 2_000_030)
+        for version in ("1.0.0-alpha.0", "1.0.0-rc.3000", "1.0.0-rev.2", "1.100.0",
+                        "21.0.0", "0.1.0-rc.1\nEVIL = 1", "01.0.0", "1.2"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.ios.version_settings(version)
+
+    def test_prepare_keeps_tests_and_ats_out_of_device_build(self):
+        with tempfile.TemporaryDirectory(prefix="hongshu-ios-project-") as tmp:
+            work = pathlib.Path(tmp)
+            self.ios.prepare(work, "0.2.0-alpha.30")
+            project = work / "ios"
+            self.assertIn("CURRENT_PROJECT_VERSION = 2000030", (project / "Version.xcconfig").read_text())
+            self.assertFalse(list(project.rglob("Loopback.json")))
+            settings = (project / "Project.xcconfig").read_text()
+            for setting in ("SWIFT_VERSION = 6.0", "SWIFT_STRICT_CONCURRENCY = complete",
+                            "TARGETED_DEVICE_FAMILY = 1,2", "IPHONEOS_DEPLOYMENT_TARGET = 17.0"):
+                self.assertIn(setting, settings)
+            build = (project / "Hongshu.xcodeproj/project.pbxproj").read_text()
+            self.assertNotIn("CODE_SIGN_ENTITLEMENTS", build + settings)
+            self.assertEqual(1, build.count("Simulator.plist"))
+            self.assertIn('"INFOPLIST_FILE[sdk=iphonesimulator*]" = Simulator.plist', build)
+            scheme = ET.parse(project / "Hongshu.xcodeproj/xcshareddata/xcschemes/Hongshu.xcscheme")
+            tests = scheme.findall(".//TestableReference[@skipped='NO']/BuildableReference")
+            self.assertEqual({"HongshuTests", "HongshuUITests"}, {v.get("BlueprintName") for v in tests})
+            for ref in scheme.findall(".//BuildableReference"):
+                self.assertIn(ref.get("BlueprintIdentifier") + " = {", build)
+            release = plistlib.loads((project / "App.plist").read_bytes())
+            simulator = plistlib.loads((project / "Simulator.plist").read_bytes())
+            self.assertNotIn("NSAppTransportSecurity", release)
+            ats = simulator.pop("NSAppTransportSecurity")
+            self.assertEqual({"NSExceptionDomains": {"127.0.0.1": {"NSExceptionAllowsInsecureHTTPLoads": True}}}, ats)
+            self.assertEqual(release, simulator)
+            self.assertTrue(release["UIApplicationSceneManifest"]["UIApplicationSupportsMultipleScenes"])
+            self.assertEqual(["fetch"], release["UIBackgroundModes"])
+            self.assertEqual(["$(PRODUCT_BUNDLE_IDENTIFIER).refresh"], release["BGTaskSchedulerPermittedIdentifiers"])
+            self.assertNotIn("UIDesignRequiresCompatibility", release)
+            self.assertNotIn("UIRequiresFullScreen", release)
+            self.assertIn("ios", (ROOT / ".dockerignore").read_text().splitlines())
+
+    def test_device_archive_rejects_simulator_policy_and_test_data(self):
+        version = "0.2.0-alpha.30"
+        with tempfile.TemporaryDirectory(prefix="hongshu-ios-archive-") as tmp:
+            app = pathlib.Path(tmp) / "Hongshu.app"
+            app.mkdir()
+            for locale in ("en", "zh-Hans"):
+                (app / f"{locale}.lproj").mkdir()
+                (app / f"{locale}.lproj/InfoPlist.strings").touch()
+            (app / "PrivacyInfo.xcprivacy").write_bytes((ROOT / "ios/Hongshu/PrivacyInfo.xcprivacy").read_bytes())
+            (app / "Assets.car").touch()
+            binary = app / "Hongshu"
+            binary.write_bytes(b"synthetic executable")
+            binary.chmod(0o700)
+            info = plistlib.loads((ROOT / "ios/App.plist").read_bytes())
+            info.update(HongshuVersion=version, CFBundleVersion="2000030", CFBundleShortVersionString="0.2.0",
+                        CFBundleIdentifier="com.igng.hongshu.ios", CFBundlePackageType="APPL",
+                        CFBundleExecutable="Hongshu", CFBundleIcons={"CFBundlePrimaryIcon": {}},
+                        DTSDKName="iphoneos27.1", DTPlatformName="iphoneos", CFBundleSupportedPlatforms=["iPhoneOS"],
+                        UIDeviceFamily=[1, 2], MinimumOSVersion="17.0",
+                        BGTaskSchedulerPermittedIdentifiers=["com.igng.hongshu.ios.refresh"])
+            plist = app / "Info.plist"
+            plist.write_bytes(plistlib.dumps(info))
+            with mock.patch.object(subprocess, "check_output", side_effect=["arm64", "  platform IOS\n"]):
+                self.ios.verify_app(app, version)
+            with mock.patch.object(subprocess, "check_output", side_effect=["arm64", "  platform IOSSIMULATOR\n"]):
+                with self.assertRaises(ValueError):
+                    self.ios.verify_app(app, version)
+            for change in ({"UIDeviceFamily": [1]}, {"DTSDKName": "iphoneos26.4"},
+                           {"NSAppTransportSecurity": {}}, {"CFBundleVersion": "1"},
+                           {"UIBackgroundModes": ["fetch", "remote-notification"]}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    plist.write_bytes(plistlib.dumps({**info, **change}))
+                    self.ios.verify_app(app, version)
+            plist.write_bytes(plistlib.dumps(info))
+            for name in ("Loopback.json", "Widget.appex", "embedded.mobileprovision"):
+                (app / name).touch()
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    self.ios.verify_app(app, version)
+                (app / name).unlink()
+            binary.write_bytes(b"HONGSHU_UI_PASSWORD")
+            with self.assertRaises(ValueError):
+                self.ios.verify_app(app, version)
+
+    def test_both_families_must_be_available_on_27(self):
+        def entry(name, ok=True):
+            return {"name": name, "deviceTypeIdentifier": name, "isAvailable": ok}
+
+        def runtime(version):
+            return "com.apple.CoreSimulator.SimRuntime.iOS-" + version
+
+        devices = {
+            runtime("26-9"): [entry("iPhone 17"), entry("iPad Pro")],
+            runtime("27-0"): [entry("iPhone 17"), entry("iPad Pro", False)],
+            runtime("27-2"): [entry("iPhone 18"), entry("iPad Air")],
+        }
+        with self.assertRaises(ValueError):
+            self.ios.simulator_pair(devices, "27.1")
+        self.assertEqual((runtime("27-2"), "iPhone 18", "iPad Air"),
+                         self.ios.simulator_pair(devices, "27.2"))
+
+    def test_selected_ios_failure_or_skip_blocks_verify(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("needs: [scope, ios]\n    if: always()", ci)
+        self.assertIn("if: needs.scope.outputs.ios == 'true'", ci)
+        self.assertIn("runs-on: xcode-27", ci)
+        self.assertIn("name: hongshu-ios-unsigned", ci)
+        self.assertNotIn("hongshu-ios-unsigned", (ROOT / ".github/workflows/release.yml").read_text())
+        check = ci.split("- name: Require the iOS result when selected", 1)[1].split("run: |", 1)[1].split("\n\n", 1)[0]
+        for scope, selected, result, allowed in (
+            ("success", "true", "success", True), ("success", "false", "skipped", True),
+            ("success", "true", "skipped", False), ("success", "true", "failure", False),
+            ("success", "true", "cancelled", False), ("failure", "false", "skipped", False),
+            ("success", "", "skipped", False),
+        ):
+            with self.subTest(scope=scope, selected=selected, result=result):
+                status = subprocess.run(["bash", "-euc", check], capture_output=True,
+                                        env=dict(os.environ, SCOPE_RESULT=scope,
+                                                 IOS_SELECTED=selected, IOS_RESULT=result))
+                self.assertEqual(allowed, status.returncode == 0, status.stderr)
 
 
 class WorkflowContractTests(unittest.TestCase):

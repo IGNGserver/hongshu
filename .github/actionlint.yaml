@@ -1,0 +1,4 @@
+# actionlint 1.7.12 predates GitHub's hosted Xcode image label.
+# https://github.blog/changelog/2026-10-15-xcode-27-runner-image-generally-available/
+self-hosted-runner:
+  labels: [xcode-27]
