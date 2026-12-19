@@ -77,7 +77,12 @@ func (a *app) finishAnalysis(ctx context.Context, j *analysisJob, category, otp,
 }
 
 func (a *app) enqueueDiscoveredOTPPush(ctx context.Context, messageID int64, now time.Time) (bool, error) {
-	cutoff := now.Add(-10 * time.Minute).UnixMilli()
+	// The initial generic alert already covers this SMS. An AI revision
+	// must not re-enqueue a second alert after the first job was consumed.
+	if !a.detailedPush {
+		return false, nil
+	}
+	cutoff := now.Add(-pushFreshness).UnixMilli()
 	var sourceDevice string
 	err := a.db.QueryRowContext(ctx, `SELECT m.device_id
 FROM messages m

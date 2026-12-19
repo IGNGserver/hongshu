@@ -9,19 +9,19 @@ JSON UTF-8；时间统一 Unix 毫秒；分页 limit 1..200，默认 100。
 | 方法路径 | 语义 |
 | --- | --- |
 | GET /healthz | 数据库可用性和脱敏 Push 指标：enabled、claim_failures、state_failures、delivery_failures、suppressed_read（因已读被抑制）、dropped（重试耗尽被丢弃）、last_success（毫秒，0 表示尚无成功）；DB 不可用为 503。200 不代表 Push 端到端健康 |
-| POST /api/login | `{password, name?, kind?}`，校验中枢密码并创建设备会话；kind=web 或 android；设置 Cookie 并返回 `{device, token}`；弱密码允许，空密码不允许 |
+| POST /api/login | `{password, name?, kind?}`，校验中枢密码并创建设备会话；kind 可选 web（默认）、android 或 ios；设置 Cookie 并返回 `{device, token}`；弱密码允许，空密码不允许 |
 | GET /api/ops | 运维快照（需认证）：`status,version,uptime_ms`，`database` 连接池与延迟，`schema` 已应用版本与 `dirty` 计数，`push` 计数与 `last_loop/last_success/backlog`，`analysis` 的 `finish_failures/last_success/last_loop/queued`，`workers.running/exited`，`realtime.subscribers`，`redis.enabled`。只包含计数、时长与布尔值；不含短信正文、发件人、设备 token、Push endpoint 或 AI 密钥。`backlog`/`queued` 查询失败时为 `null`，不把无法测量当成 0；DB 不可用返回 503 |
-| GET /api/me | 本设备、设置、公钥、`push_subscribed`、当前 sequence、数据库 epoch、metadata_revision、ai_paused；`features` 宣告 `outgoing_sms`、`metadata_revision`、`recent_snapshot`、`call_log`、`conversation_cursor`、`sim_inventory`；`call_cursor` 为通话记录提交头。当请求端为 `kind=android` 设备时，`unread_count` 自动排除本设备自己上传的消息，仅统计来自其他设备或未归属本设备的未读入站短信 |
+| GET /api/me | 本设备、设置、公钥、`push_subscribed`、`push_preview_mode`（generic 或 detailed）、当前 sequence、数据库 epoch、metadata_revision、ai_paused；`features` 宣告 `outgoing_sms`、`metadata_revision`、`recent_snapshot`、`call_log`、`conversation_cursor`、`sim_inventory`、`arrival_order`、`ios_viewer`、`read_expected_epoch`；`call_cursor` 为通话记录提交头。当请求端为 `kind=android` 设备时，`unread_count` 自动排除本设备自己上传的消息，仅统计来自其他设备或未归属本设备的未读入站短信 |
 | GET /api/metadata?since=N | 一致性元数据快照；`revision,epoch,unchanged`，有变化时另含 devices/sims/contacts；需 `metadata_revision` 能力 |
 | GET /api/recent?limit=50 | 最近会话头消息展示快照：messages/head/epoch；head 不可用于推进可靠同步游标，需 `recent_snapshot` 能力 |
-| POST /api/logout | 原子撤销本浏览器身份后清除 cookie；保留历史；即使退出最后一个管理员，也可用中枢密码重新登录 |
+| POST /api/logout | 原子撤销当前设备身份后清除 cookie；保留历史；即使退出最后一个管理员，也可用中枢密码重新登录 |
 | GET /api/devices | 设备清单，不含 token |
-| PATCH /api/devices/{id} | 本设备或管理员修改 name/upload/notify；Android 连接后的保存改名复用现有身份；admin 不可通过此接口提权 |
+| PATCH /api/devices/{id} | Web 或 Android 本设备或管理员修改 name/upload/notify；iOS 的 upload 和 notify 固定为 false；Android 连接后的保存改名复用现有身份；admin 不可通过此接口提权 |
 | DELETE /api/devices/{id} | 管理员撤销，保留消息；中枢密码可重新创建管理员 Web 身份 |
 | GET/PUT /api/sims | 查询；`{phone,label,subscription_id}` 单条注册本设备确认的接收号码（旧客户端仍使用的增量形态）；`{sims:[{phone,label,subscription_id}]}` 全量替换本设备清单并删除不在列表中的号码（需 `sim_inventory` 能力，空数组表示本设备没有已确认号码）。替换、删除与 metadata revision 同事务提交 |
 | GET/PUT /api/contacts | 查询号码名称映射；`{phone,name}` 或 `{contacts:[{phone,name}]}` 批量同步，空 name 删除名称 |
 | POST /api/messages | Android 上传，`{messages:[{receiver,sender,body,timestamp,subscription_id,historical:false}]}`，最多 100 条；按请求顺序返回等长 `{id,duplicate,error?,fingerprint}`。fingerprint 为既有幂等指纹（receiver、sender、timestamp、body 以 NUL 分隔的 UTF-8 SHA-256），每条成功/失败均回传，旧客户端可忽略新增字段。格式非法的消息只拒绝该条 `invalid_message`，同批有效短信仍提交；已存在的相同 fingerprint 优先返回 duplicate，即使当前 SIM 注册后来丢失；其他未确认接收号码只标记该条 `sim_not_confirmed`，同批已确认短信仍提交。客户端先验证整组 ACK，再按指纹关联；旧中枢无此字段时按请求顺序关联，不能检测重排。异常响应保留队列；旧中枢整批 invalid_message 可二分隔离，单条失败只阻塞该条。历史导入设 historical=true，不生成新短信通知。可选 `direction`：省略或 `"in"` 为本机 SIM 收到的短信，`"out"` 为本机发出的短信，其他值按该条 `invalid_message` 拒绝；见下文“收发方向” |
-| POST /api/messages/read | `{sender?, message_id?, all?}` 标记已读；all=true 且省略/0 message_id 时推进全局已读水位线为最新消息，正数 message_id 则推进到 min(目标,当前提交头)，用于 Android 持久目标补传；指定 sender 则推进该会话已读游标。显式正数 message_id 必须是该 sender 已提交的消息，否则返回 400；负数无效，省略或 0 保留“当前整个会话已读”的兼容语义，自动标读客户端必须提交实际展示的 ID。返回 `{ok, global_watermark_id, unread_count}`（Android 设备返回排除自身上传后的 `unread_count`） |
+| POST /api/messages/read | `{sender?, message_id?, all?, expected_epoch?}` 标记已读（iOS 约束见下）；all=true 且省略/0 message_id 时推进全局已读水位线为最新消息，正数 message_id 则推进到 min(目标,当前提交头)，用于 Android 持久目标补传；指定 sender 则推进该会话已读游标。显式正数 message_id 必须是该 sender 已提交的消息，否则返回 400；负数无效，省略或 0 保留“当前整个会话已读”的兼容语义，自动标读客户端必须提交实际展示的 ID。返回 `{ok, global_watermark_id, unread_count}`（Android 设备返回排除自身上传后的 `unread_count`） |
 | GET /api/read-state?epoch=&since=&head=&limit= | 授权设备共享已读状态，返回 `{items:[{sender,message_id}],global_watermark_id,revision,head,epoch,more,next}`。首请求可带已同步的 since 修订、head 及 epoch，修订和消息头均相同则返回空 items；后续页用 `after=next&revision=首屏修订&head=首屏消息头&epoch=首屏代次`，不可同时使用 since。每页最多 200 条，修订或消息头变化返回 409 read_state_changed，epoch 不匹配返回 409 epoch_changed，409 后从首屏重试。客户端逐页合并，只有完整读取后才保存修订与消息头，不把下行合并再次加入上报队列；旧非法水位仅下发 0，部署者仍须显式修复存量异常 |
 | GET /api/sync?after=N&limit=L | `{messages, cursor, more, epoch}`，按 ID 升序；不得跨过未处理页面。epoch 与客户端已记录的值不同表示数据库已回档，必须丢弃已同步缓存并从 0 重拉；未上传队列保留。`after` 大于当前 sequence 返回 `epoch_changed`，旧客户端不得把空页当成已经同步完成 |
 | GET /api/conversations?q=&sim=&device=&offset=&cursor=&limit= | 会话列表，按发件人分组、每个发件人只返回最新消息并按时间、消息 ID 降序；搜索发件人/名称/正文。旧客户端可继续 offset 分页；新客户端首请求省略 offset/cursor，后续仅传上一页 `next_cursor` 并保持筛选不变。返回另含 `more,next_cursor,head,epoch`；`head` 与页面来自同一 RR 快照，页间 head/epoch 变化必须废弃整条游标链并从首屏重读，不得合并不同提交的页面。返回消息中的 receiver 仅表示该会话最新消息的接收号码。`unread_count` 对 Android 设备同样排除其自身上传的短信 |
@@ -31,13 +31,45 @@ JSON UTF-8；时间统一 Unix 毫秒；分页 limit 1..200，默认 100。
 | GET /api/calls?before=&limit= | 通话记录列表，按开始时间、ID 降序 |
 | GET /api/calls/{id} | 单条通话记录详情 |
 | GET /api/calls/sync?after=N&limit=L | 通话记录可靠增量，按 ID 升序 |
-| PUT/DELETE /api/push | Web 订阅 `{endpoint,keys:{p256dh,auth}}` / 注销本设备订阅。新跨设备入站短信推送的加密 JSON 负载包含 `title`、`body`（展示发件人/联系人与正文；命中验证码时标题前置 `验证码 <code> · <发件人>`）、`tag`（按验证码消息 ID 或会话发件人独立生成）、`renotify: true`、`url`（hash 路由 `/#sender=...&otp=...&msg=...`）、`sender`、`message_id`、`unread_count` 及可选 `otp` |
+| PUT/DELETE /api/push | Web 订阅 `{endpoint,keys:{p256dh,auth}}` / 注销本设备订阅。默认仅发送下述通用负载，订阅请求格式不变 |
 | POST /api/push/test | 仅向当前设备已有的订阅直接发送一条通用测试通知，不写入短信或 Push 队列；未配置 VAPID 返回 503 `push_not_configured`，未订阅返回 404 `push_not_subscribed`，`notify=false` 返回 409 `push_disabled`，推送服务拒绝返回 502 `push_delivery_failed`；404/410 会删除该设备的订阅与积压任务并返回 410 `push_subscription_expired` |
 | GET/PATCH /api/settings | 管理员可修改 `{title}`，不允许远程修改凭据/DB/HTTPS |
 
+### iOS / iPadOS 查看设备
+
+使用 HTTPS 根地址。登录与 WebSocket 握手携带对应的 HTTPS `Origin`。登录时显式传
+`kind: "ios"`，可选非空名称最多 100 个 UTF-8 字节，默认 `iPhone / iPad`。
+仅使用返回的 bearer，禁用 Cookie。旧中枢拒绝 `400 invalid_device` 时提示升级，禁止改用
+Web 管理员或 Android 身份重试。登录结果与 `/api/me` 的设备 ID 必须一致，`kind=ios`
+且 `admin/upload/notify` 均为 false。中枢统一密码仍可创建 Web 管理员。
+
+`ios_viewer` 表示支持以下限制。列表以外的已认证操作默认返回 `403 forbidden`，包括
+通话记录、上传、设备修改、AI 管理、分类修改、联系人和 SIM 写入、Push 订阅及运维接口。
+
+- 可 GET `/api/me`、`/api/metadata`、`/api/recent`、`/api/conversations`、`/api/messages`、
+  `/api/sync`、`/api/analysis`、`/api/analysis/counts`、`/api/read-state`、`/api/settings`
+  （提供 `server_time`）和 `/api/ws`。使用 metadata 读取设备、SIM 和别名。
+  iOS 的 `/api/messages` 返回同一事务快照的 `{messages,epoch}`。不宣告 `call_log`，
+  `/api/me` 和 WS 的 `call_cursor` 固定为 0。
+- 仅可 POST `/api/logout` 和 `/api/messages/read`。后者示例
+  `{"sender":"EXAMPLE","message_id":103,"expected_epoch":2}`。必须指定原始会话对端及该会话的正数消息 ID，
+  禁用 `all=true`（403）。缺少或非正的消息 ID 返回 `400 invalid_message_id`，
+  缺少或非正的代次返回 `400 invalid_revision`。同一对端所有来源和 SIM 共用水位。
+- `read_expected_epoch` 表示支持在已读写事务内校验数据库代次。iOS 必传，Web/Android 可省略以保留原语义。
+  代次不符返回 `409 epoch_changed`，不写任何水位。客户端丢弃旧代次待写记录并重新同步，不能用新代次重放旧消息 ID。
+
+### Web Push 预览
+
+`GET /api/me` 的 `push_preview_mode` 报告本实例当前配置。默认 `generic`，所有队列短信仅发送
+`{"title":"鸿枢","body":"有新短信","tag":"hongshu-new","url":"/"}`。无验证码、发件人、正文、
+消息标识、未读数或操作，点击打开 Web 收件箱。仅显式选择 `detailed` 才沿用详细预览
+（加密 JSON 标明 `push_preview_mode: "detailed"`，保留会话标签、未读数、正文摘要和可选验证码及片段链接）。
+预览设置不改变 `push_subscribed` 的含义。缺少字段、未知值或混合部署均不能确认隐私模式，
+迁移步骤见 [部署说明](DEPLOYMENT.md#web-push-上线检查)。
+
 ### Web 会话与刷新行为
 
-- 管理员可在设置中查看 Android/Web 身份并撤销指定设备；撤销当前身份等同退出本浏览器。
+- 管理员可在设置中查看 Android/Web/iOS 身份并撤销指定设备；撤销当前身份等同退出本浏览器。
 - Web 自动标读仅在收件箱可见、当前会话已展示响应时提交该响应中最大的 `message_id`，
   不用服务器执行时的最新 ID 替代展示边界；失败保留未读状态供重试。
 - 已读水位单调推进。Web 比较 `/me.unread_count` 变化刷新会话未读数；新增消息同时由
@@ -68,7 +100,7 @@ Android 每页提交消息、epoch、cursor、初次补齐和待通知状态；W
 设计与隐私边界见 [MESSAGE_GROUPING.md](MESSAGE_GROUPING.md)。所有接口沿用现有认证。
 
 - `GET /api/analysis/settings`：开关、暂停状态、队列计数、修订号；管理员额外读取非敏感配置及 key_set。队列计数包含验证码；旧规则已完成但尚未 AI 复核的验证码行计为等待。
-- `PUT /api/analysis/settings`：仅管理员；完整配置 enabled、paused、protocol、endpoint、model、timeout_seconds、requests_per_minute、daily_limit、redact；protocol 支持 `openai_responses`、`openai_chat_completions`、`anthropic_messages`、`gemini_generate_content`；api_key 留空保留，clear_key 显式清除。启用需 consent=true；同意范围包含验证码正文。`redact=true` 仍遮蔽链接、邮箱及 9 位及以上长数字，但规则命中验证码或正文含强验证码关键词的短信不遮蔽数字，其余无关键词短信中的 4..8 位候选数字替换为可逆占位符 `[CODE_N]`；当 AI 将此类短信识别为 `otp` 并回传 `[CODE_N]` 时，中枢在校验后还原为原文验证码，若短信仍在短期内未读且无规则验证码，则追加跨设备 Push 队列。
+- `PUT /api/analysis/settings`：仅管理员；完整配置 enabled、paused、protocol、endpoint、model、timeout_seconds、requests_per_minute、daily_limit、redact；protocol 支持 `openai_responses`、`openai_chat_completions`、`anthropic_messages`、`gemini_generate_content`；api_key 留空保留，clear_key 显式清除。启用需 consent=true；同意范围包含验证码正文。`redact=true` 仍遮蔽链接、邮箱及 9 位及以上长数字，但规则命中验证码或正文含强验证码关键词的短信不遮蔽数字，其余无关键词短信中的 4..8 位候选数字替换为可逆占位符 `[CODE_N]`；当 AI 将此类短信识别为 `otp` 并回传 `[CODE_N]` 时，中枢在校验后还原为原文验证码，仅当显式启用 detailed 且短信仍在短期内未读、无规则验证码时，才追加跨设备 Push 队列。
 - `POST /api/analysis/test`：仅管理员，以固定合成文本测试已保存配置，不发送短信。
 - `POST /api/analysis/retry`：管理员恢复全局失败任务；单条使用消息分类接口 retry。
 - `PATCH /api/messages/{id}/category`：授权设备设置 category=otp/personal/notification/promotion/spam；category=auto 恢复自动分类；category=retry 重试失败项。验证码消息也可人工改分类：改成非 otp 时服务端保留规则提取值但不再对外返回，改回 otp 可恢复展示。

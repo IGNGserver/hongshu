@@ -80,13 +80,13 @@ test('a failed refresh stays dirty and is retried on the next otherwise empty po
 });
 test('push payload is displayed as text and notification clicks cannot open another origin',async()=>{
   const runtime=workerRuntime(readFileSync(new URL('../push.js',import.meta.url),'utf8'));
-  await runtime.push({json:()=>({title:'测试通知',body:'测试通知已送达',tag:'synthetic',url:'/inbox'})});
+  await runtime.push({json:()=>({push_preview_mode:'detailed',title:'测试通知',body:'测试通知已送达',tag:'synthetic',url:'/inbox'})});
   assert.equal(runtime.notifications.length,1);
   assert.equal(runtime.notifications[0].title,'测试通知');
   assert.equal(runtime.notifications[0].options.body,'测试通知已送达');
   assert.equal(runtime.notifications[0].options.tag,'synthetic');
   assert.equal(runtime.notifications[0].options.data.url,'/inbox');
-  await runtime.click({data:{url:'https://evil.test/steal'},close(){}});
+  await runtime.click({data:{push_preview_mode:'detailed',url:'https://evil.test/steal'},close(){}});
   assert.equal(runtime.opened,'/');
 });
 test('pushsubscriptionchange obtains the VAPID key and re-binds the rotated endpoint',async()=>{
@@ -108,7 +108,7 @@ test('notification click navigates and focuses an existing same-origin window',a
   const calls=[];
   const client={url:'https://example.test/inbox',postMessage(){},navigate:async url=>{calls.push(['navigate',url]);return client},focus:async()=>{calls.push(['focus'])}};
   const runtime=workerRuntime(readFileSync(new URL('../push.js',import.meta.url),'utf8'),new Map(),undefined,{clients:[client]});
-  await runtime.click({data:{url:'/?sender=13800000000#latest'},close(){}});
+  await runtime.click({data:{push_preview_mode:'detailed',url:'/?sender=13800000000#latest'},close(){}});
   assert.deepEqual(calls,[['navigate','https://example.test/?sender=13800000000#latest'],['focus']]);
   assert.equal(runtime.opened,null);
 });

@@ -52,7 +52,8 @@ const (
 // "outgoing_sms" is present: an older hub ignores the direction field and would store them
 // as messages received from their recipient. "call_log" gates call uploads the same way:
 // an older hub has no /api/calls.
-var hubFeatures = []string{"outgoing_sms", "metadata_revision", "recent_snapshot", "call_log", "conversation_cursor", "sim_inventory", "arrival_order"}
+var viewerFeatures = []string{"outgoing_sms", "metadata_revision", "recent_snapshot", "conversation_cursor", "sim_inventory", "arrival_order", "ios_viewer", "read_expected_epoch"}
+var hubFeatures = append(viewerFeatures, "call_log")
 
 func direction(m Incoming) string {
 	if m.Direction == "" {
@@ -201,6 +202,30 @@ func (a *app) history(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_page")
 		return
 	}
+	// For the native reader, bind even an empty result and its pagination
+	// boundary to the same restore generation. Preserve the legacy fast path.
+	var q interface {
+		rowQuerier
+		contextQueryer
+	} = a.db
+	var tx *sql.Tx
+	out := make(map[string]any)
+	if device(r).Kind == iosViewer {
+		var err error
+		tx, err = a.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			fail(w, 503, "database_unavailable")
+			return
+		}
+		defer tx.Rollback()
+		var epoch int64
+		if err = tx.QueryRowContext(r.Context(), "SELECT epoch FROM sync_clock WHERE id=1").Scan(&epoch); err != nil {
+			fail(w, 503, "database_unavailable")
+			return
+		}
+		out["epoch"] = epoch
+		q = tx
+	}
 	where, args := filters(r)
 	order := " ORDER BY m.timestamp DESC,m.id DESC"
 	if r.URL.Query().Get("order") == "arrival" {
@@ -211,8 +236,12 @@ func (a *app) history(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if before > 0 {
 		var timestamp int64
-		if e := a.db.QueryRowContext(r.Context(), "SELECT timestamp FROM messages WHERE id=?", before).Scan(&timestamp); e != nil {
-			fail(w, 400, "invalid_cursor")
+		if e := q.QueryRowContext(r.Context(), "SELECT timestamp FROM messages WHERE id=?", before).Scan(&timestamp); e != nil {
+			if e == sql.ErrNoRows {
+				fail(w, 400, "invalid_cursor")
+			} else {
+				fail(w, 503, "database_unavailable")
+			}
 			return
 		}
 		where += " AND (m.timestamp<? OR (m.timestamp=? AND m.id<?))"
@@ -224,18 +253,19 @@ func (a *app) history(w http.ResponseWriter, r *http.Request) {
 		// Materialize one page from the index, then join only those rows.
 		query = "SELECT " + messageColumns + " FROM (SELECT " + baseMessageColumns + " FROM messages m" + where + order + " LIMIT ?) m" + messageJoins + order
 	}
-	rows, e := a.db.QueryContext(r.Context(), query, args...)
+	rows, e := q.QueryContext(r.Context(), query, args...)
 	if e != nil {
 		fail(w, 503, "database_unavailable")
 		return
 	}
-	defer rows.Close()
 	ms, e := scanMessages(rows)
-	if e != nil {
+	rows.Close()
+	if e != nil || (tx != nil && tx.Commit() != nil) {
 		fail(w, 503, "database_unavailable")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"messages": ms})
+	out["messages"] = ms
+	writeJSON(w, 200, out)
 }
 
 type conversationCursor struct {

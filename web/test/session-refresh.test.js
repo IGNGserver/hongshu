@@ -418,11 +418,15 @@ test("device settings expose Web identities and only active devices have adminis
     state.devices=[{id:'browser-A',name:'current',kind:'web'},
       {id:'browser-B',name:'other',kind:'web'},
       {id:'phone',name:'phone',kind:'android'},
-      {id:'old',name:'revoked',kind:'web',revoked:true}];
+      {id:'old',name:'revoked',kind:'web',revoked:true},
+      {id:'tablet',name:'tablet',kind:'ios'}];
     revoked=[];revokeDevice=async id=>{revoked.push(id)};
     rows=deviceRows();
   `);
-  assert.equal(run(ctx, "rows.length"), 4);
+  assert.equal(run(ctx, "rows.length"), 5);
+  assert.equal(run(ctx, "rows[4].trailing.children[0].text"), "iOS / iPadOS");
+  assert.equal(run(ctx, "rows[4].summary"), "短信查看设备");
+  assert.equal(run(ctx, "rows[4].trailing.children[1].text"), "撤销设备");
   assert.equal(run(ctx, "rows[0].trailing.children[0].text"), "本浏览器");
   await run(ctx, "rows[1].trailing.children[1].click()");
   assert.equal(run(ctx, "revoked[0]"), "browser-B");

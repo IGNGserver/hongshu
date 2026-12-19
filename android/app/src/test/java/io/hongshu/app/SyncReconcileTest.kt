@@ -56,8 +56,15 @@ class SyncReconcileTest {
                     requests.add("${parts[0]} ${parts[1]}")
                     onRequest?.invoke()
                     val code = status.get()
-                    val body =
-                        if (code == 200) "{\"ok\":true}" else "{\"error\":\"database_unavailable\"}"
+                    val body = when {
+                        code != 200 -> """{"error":"database_unavailable"}"""
+                        parts[1] == "/api/metadata" -> """
+                            {"revision":7,"epoch":1,"unchanged":false,
+                             "devices":[{"id":"viewer","kind":"ios","name":"Tablet","upload":false,"notify":false,"admin":false}],
+                             "sims":[],"contacts":{"10086":"Synthetic issuer"}}
+                        """.trimIndent()
+                        else -> """{"ok":true}"""
+                    }
                     val bytes = body.toByteArray()
                     it.getOutputStream().apply {
                         write(
@@ -80,6 +87,28 @@ class SyncReconcileTest {
     }
 
     @After fun stop() = server.close()
+
+    @Test fun metadataWithAnIOSViewerStillUpdatesSharedAliases() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "viewer-metadata-${java.util.UUID.randomUUID()}.db"
+        val repo = Repository(context, name)
+        val session = org.json.JSONObject(
+            """{"metadata_revision":7,"features":["metadata_revision","ios_viewer","read_expected_epoch"],"push_preview_mode":"generic"}"""
+        )
+        try {
+            repo.store.use { store ->
+                store.rememberEpoch(1)
+                val incoming = org.json.JSONObject().put("id", 1).put("device_id", "source")
+                    .put("receiver", "+1234567890").put("sender", "10086")
+                    .put("body", "synthetic").put("timestamp", 1)
+                store.applySync(org.json.JSONArray().put(incoming), 1, pageEpoch = 1)
+                assertTrue(refreshContactSnapshot(repo, session))
+                assertEquals(7L, store.contactsRevision())
+                assertEquals("Synthetic issuer", store.messages().single().contact)
+                assertEquals(listOf("GET /api/metadata"), requests.toList())
+            }
+        } finally { context.deleteDatabase(name) }
+    }
 
     @Test
     fun hubValueWinsUnlessLocalSwitchIsUnconfirmed() = runBlocking {

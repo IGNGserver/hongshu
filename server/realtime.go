@@ -26,7 +26,8 @@ import (
 )
 
 const (
-	pushMessagePayload = `{"title":"鸿枢","body":"有新短信，打开应用查看","tag":"hongshu-new","url":"/"}`
+	pushFreshness      = 5 * time.Minute
+	pushMessagePayload = `{"title":"鸿枢","body":"有新短信","tag":"hongshu-new","url":"/"}`
 	pushTestPayload    = `{"title":"鸿枢","body":"测试通知已送达","tag":"hongshu-test","url":"/"}`
 )
 
@@ -80,6 +81,10 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			// The shared poller is still warming up; a ticker/change event will retry.
 			return true
+		}
+		if device(r).Kind == iosViewer {
+			// Calls are outside the viewer contract, including change hints.
+			state.calls = 0
 		}
 		// Include this device's own uploads. Other clients must see them; the source
 		// device decides locally whether to notify itself.
@@ -473,7 +478,18 @@ func senderPushTag(sender string) string {
 	return "hongshu-msg-" + hex.EncodeToString(sum[:6])
 }
 
+func (a *app) pushPreviewMode() string {
+	if a.detailedPush {
+		return "detailed"
+	}
+	return "generic"
+}
+
 func (a *app) buildPushPayload(ctx context.Context, j claimedPush) ([]byte, error) {
+	// Never fetch SMS content, aliases, codes or counts to build a generic alert.
+	if !a.detailedPush {
+		return []byte(pushMessagePayload), nil
+	}
 	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
@@ -527,14 +543,15 @@ WHERE c.id=1`).Scan(&epoch, &unreadHead, &watermark, &readRevision)
 	}
 
 	payload := map[string]any{
-		"title":        displaySender,
-		"body":         bodyPreview,
-		"tag":          senderPushTag(sender),
-		"url":          fmt.Sprintf("/#sender=%s&msg=%d", url.QueryEscape(sender), j.messageID),
-		"renotify":     true,
-		"sender":       sender,
-		"message_id":   j.messageID,
-		"unread_count": unread,
+		"push_preview_mode": a.pushPreviewMode(),
+		"title":             displaySender,
+		"body":              bodyPreview,
+		"tag":               senderPushTag(sender),
+		"url":               fmt.Sprintf("/#sender=%s&msg=%d", url.QueryEscape(sender), j.messageID),
+		"renotify":          true,
+		"sender":            sender,
+		"message_id":        j.messageID,
+		"unread_count":      unread,
 	}
 	if otp != "" {
 		payload["title"] = fmt.Sprintf("验证码 %s · %s", otp, displaySender)
@@ -545,19 +562,39 @@ WHERE c.id=1`).Scan(&epoch, &unreadHead, &watermark, &readRevision)
 	return json.Marshal(payload)
 }
 
+func (a *app) dropPushJob(ctx context.Context, j claimedPush) error {
+	_, err := a.db.ExecContext(ctx, "DELETE FROM push_jobs WHERE id=? AND leased_until=?", j.id, j.lease)
+	if err == nil {
+		a.pushDropped.Add(1)
+	}
+	return err
+}
+
 func (a *app) deliverPushJob(ctx context.Context, client *http.Client, j claimedPush) error {
 	leaseDeadline := time.UnixMilli(j.lease)
 	if !time.Now().Before(leaseDeadline) {
 		return nil
 	}
-	var active bool
-	err := a.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM push_jobs j JOIN devices d ON d.id=j.device_id JOIN push_subscriptions p ON p.device_id=j.device_id WHERE j.id=? AND j.leased_until=? AND d.revoked=FALSE AND d.notify=TRUE AND p.endpoint=? AND p.p256dh=? AND p.auth=?)", j.id, j.lease, j.sub.Endpoint, j.sub.Keys.P256dh, j.sub.Keys.Auth).Scan(&active)
-	if err != nil || !active || !time.Now().Before(leaseDeadline) {
-		return err
+	// Check the live lease, subscription, source and shared watermarks together
+	// on each attempt. No content is needed to decide whether to send.
+	var timestamp int64
+	var eligible, read bool
+	err := a.db.QueryRowContext(ctx, `SELECT m.timestamp,
+m.historical=FALSE AND m.direction='in' AND m.device_id<>j.device_id,
+m.id<=rs.global_watermark_id OR m.id<=COALESCE(cr.last_read_message_id,0)
+FROM push_jobs j
+JOIN devices d ON d.id=j.device_id
+JOIN push_subscriptions p ON p.device_id=j.device_id
+JOIN messages m ON m.id=j.message_id
+JOIN read_state rs ON rs.id=1
+LEFT JOIN conversation_reads cr ON cr.sender=m.sender
+WHERE j.id=? AND j.leased_until=? AND j.device_id=? AND j.message_id=?
+  AND d.revoked=FALSE AND d.notify=TRUE AND p.endpoint=? AND p.p256dh=? AND p.auth=?`,
+		j.id, j.lease, j.device, j.messageID, j.sub.Endpoint, j.sub.Keys.P256dh, j.sub.Keys.Auth).Scan(&timestamp, &eligible, &read)
+	if err == sql.ErrNoRows {
+		return nil
 	}
-	// A message that was already read on any device must not produce a new alert.
-	var read bool
-	if err = a.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages m LEFT JOIN conversation_reads cr ON cr.sender=m.sender JOIN read_state rs ON rs.id=1 WHERE m.id=? AND (m.id<=rs.global_watermark_id OR m.id<=COALESCE(cr.last_read_message_id,0)))", j.messageID).Scan(&read); err != nil {
+	if err != nil || !time.Now().Before(leaseDeadline) {
 		return err
 	}
 	if read {
@@ -566,12 +603,13 @@ func (a *app) deliverPushJob(ctx context.Context, client *http.Client, j claimed
 		}
 		return err
 	}
-	// Retries that exhausted the ceiling are noise, not a deliverable alert.
-	if j.attempts >= 50 {
-		if _, err = a.db.ExecContext(ctx, "DELETE FROM push_jobs WHERE id=? AND leased_until=?", j.id, j.lease); err == nil {
-			a.pushDropped.Add(1)
-		}
-		return err
+	// The SMS timestamp stays fixed across retries, worker restarts and
+	// subscription changes. A skewed future date cannot extend the window.
+	received := time.UnixMilli(timestamp)
+	expires := received.Add(pushFreshness)
+	now := time.Now()
+	if !eligible || j.attempts >= 50 || received.After(now) || !now.Before(expires) {
+		return a.dropPushJob(ctx, j)
 	}
 	// Even if a DB stall consumed most of the lease, an HTTP request cannot
 	// outlive it. Keep the parent context for the conditional state update.
@@ -579,9 +617,16 @@ func (a *app) deliverPushJob(ctx context.Context, client *http.Client, j claimed
 	if err != nil {
 		return err
 	}
+	ttl := int(time.Until(expires) / time.Second)
+	if ttl <= 0 {
+		return a.dropPushJob(ctx, j)
+	}
+	if expires.Before(leaseDeadline) {
+		leaseDeadline = expires
+	}
 	sendCtx, cancel := context.WithDeadline(ctx, leaseDeadline)
 	defer cancel()
-	res, sendErr := webpush.SendNotificationWithContext(sendCtx, payloadBytes, &j.sub, &webpush.Options{HTTPClient: client, Subscriber: env("VAPID_SUBJECT", "mailto:admin@example.invalid"), VAPIDPublicKey: a.vapidPublic, VAPIDPrivateKey: a.vapidPrivate, TTL: 86400})
+	res, sendErr := webpush.SendNotificationWithContext(sendCtx, payloadBytes, &j.sub, &webpush.Options{HTTPClient: client, Subscriber: env("VAPID_SUBJECT", "mailto:admin@example.invalid"), VAPIDPublicKey: a.vapidPublic, VAPIDPrivateKey: a.vapidPrivate, TTL: ttl})
 	status := 0
 	var retryAfter time.Duration
 	if res != nil {
@@ -607,11 +652,7 @@ func (a *app) deliverPushJob(ctx context.Context, client *http.Client, j claimed
 		// Request/authentication failures will not heal by retrying the identical
 		// ciphertext. Keep the message and subscription for diagnosis, drop only this
 		// undeliverable job, and let later messages exercise repaired configuration.
-		_, err = a.db.ExecContext(ctx, "DELETE FROM push_jobs WHERE id=? AND leased_until=?", j.id, j.lease)
-		if err == nil {
-			a.pushDropped.Add(1)
-		}
-		return err
+		return a.dropPushJob(ctx, j)
 	}
 	if retryAfter <= 0 {
 		shift := j.attempts
@@ -620,10 +661,11 @@ func (a *app) deliverPushJob(ctx context.Context, client *http.Client, j claimed
 		}
 		retryAfter = time.Duration(1<<shift) * 30 * time.Second
 	}
-	if retryAfter > 6*time.Hour {
-		retryAfter = 6 * time.Hour
+	next := time.Now().Add(retryAfter)
+	if !next.Before(expires) {
+		return a.dropPushJob(ctx, j)
 	}
-	_, err = a.db.ExecContext(ctx, "UPDATE push_jobs SET attempts=LEAST(attempts+1,100),next_at=?,leased_until=0 WHERE id=? AND leased_until=?", time.Now().Add(retryAfter).UnixMilli(), j.id, j.lease)
+	_, err = a.db.ExecContext(ctx, "UPDATE push_jobs SET attempts=LEAST(attempts+1,100),next_at=?,leased_until=0 WHERE id=? AND leased_until=?", next.UnixMilli(), j.id, j.lease)
 	return err
 }
 

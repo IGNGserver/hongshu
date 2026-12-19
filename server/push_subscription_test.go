@@ -13,7 +13,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
-type pausedSubscriptionBody struct {
+type pausedRequestBody struct {
 	io.Reader
 	ctx     context.Context
 	entered chan struct{}
@@ -21,7 +21,7 @@ type pausedSubscriptionBody struct {
 	once    sync.Once
 }
 
-func (b *pausedSubscriptionBody) Read(p []byte) (int, error) {
+func (b *pausedRequestBody) Read(p []byte) (int, error) {
 	b.once.Do(func() { close(b.entered) })
 	select {
 	case <-b.release:
@@ -49,7 +49,7 @@ func TestIntegrationSubscribeCannotResurrectRevokedIdentity(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	body := &pausedSubscriptionBody{Reader: strings.NewReader(string(encoded)), ctx: ctx, entered: make(chan struct{}), release: make(chan struct{})}
+	body := &pausedRequestBody{Reader: strings.NewReader(string(encoded)), ctx: ctx, entered: make(chan struct{}), release: make(chan struct{})}
 	var release sync.Once
 	defer release.Do(func() { close(body.release) })
 	r := httptest.NewRequest("PUT", "/api/push", body).WithContext(ctx)

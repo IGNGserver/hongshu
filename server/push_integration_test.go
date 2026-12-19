@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,7 +52,12 @@ func pushFixture(t *testing.T) (*app, Device) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec("INSERT INTO messages (id,device_id,fingerprint,receiver,sender,body,timestamp,subscription_id,historical) VALUES (1,?,?,?,?,?,?,?,FALSE)", d.ID, strings.Repeat("0", 64), "+123456789", "synthetic", "synthetic SMS", time.Now().UnixMilli(), 1)
+	// The source must differ from the subscribed browser at delivery, just as
+	// it does when the upload transaction creates jobs.
+	if _, err := db.Exec("INSERT INTO devices (id,name,kind,token_hash,created_at) VALUES ('fixture-source','Source','android',?,0)", hash("fixture-source")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("INSERT INTO messages (id,device_id,fingerprint,receiver,sender,body,timestamp,subscription_id,historical) VALUES (1,?,?,?,?,?,?,?,FALSE)", "fixture-source", strings.Repeat("0", 64), "+123456789", "synthetic", "synthetic SMS", time.Now().UnixMilli(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +110,7 @@ func addPushDevice(t *testing.T, a *app, name string) Device {
 
 func addPushJob(t *testing.T, a *app, d Device, messageID int64) {
 	t.Helper()
-	if _, err := a.db.Exec("INSERT INTO messages (id,device_id,fingerprint,receiver,sender,body,timestamp,subscription_id,historical) VALUES (?,?,?,?,?,?,?,?,FALSE)", messageID, d.ID, hash(fmt.Sprint(messageID)), "+123456789", "synthetic", "synthetic SMS", messageID, 1); err != nil {
+	if _, err := a.db.Exec("INSERT INTO messages (id,device_id,fingerprint,receiver,sender,body,timestamp,subscription_id,historical) VALUES (?,?,?,?,?,?,?,?,FALSE)", messageID, "fixture-source", hash(fmt.Sprint(messageID)), "+123456789", "synthetic", "synthetic SMS", time.Now().UnixMilli(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Exec("INSERT INTO push_jobs (message_id,device_id,next_at,leased_until) VALUES (?,?,0,0)", messageID, d.ID); err != nil {
@@ -452,6 +458,12 @@ func TestIntegrationPushTestRemovesExpiredSubscription(t *testing.T) {
 
 func TestIntegrationPushBuildsRichPayloadsAndAIUpgrade(t *testing.T) {
 	a, d := pushFixture(t)
+	a.detailedPush = true
+	c := &apiTest{t: t, a: a}
+	token := c.call("POST", "/api/login", "", map[string]string{"password": "synthetic", "kind": "ios"}, 200)["token"].(string)
+	if me := c.call("GET", "/api/me", token, nil, 200); me["push_preview_mode"] != "detailed" {
+		t.Fatal("viewer must not advertise private setup on a detailed deployment")
+	}
 	if _, err := a.db.Exec("INSERT INTO contacts (phone,name) VALUES ('10086','中国移动')"); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +485,7 @@ func TestIntegrationPushBuildsRichPayloadsAndAIUpgrade(t *testing.T) {
 	if err := json.Unmarshal(rawOTP, &otpPayload); err != nil {
 		t.Fatal(err)
 	}
-	if otpPayload["title"] != "验证码 654321 · 中国移动" || otpPayload["otp"] != "654321" || otpPayload["sender"] != "10086" || otpPayload["renotify"] != true || !strings.HasPrefix(otpPayload["url"].(string), "/#sender=10086&otp=654321&msg=2") || otpPayload["unread_count"] != float64(2) {
+	if otpPayload["push_preview_mode"] != "detailed" || otpPayload["title"] != "验证码 654321 · 中国移动" || otpPayload["otp"] != "654321" || otpPayload["sender"] != "10086" || otpPayload["renotify"] != true || !strings.HasPrefix(otpPayload["url"].(string), "/#sender=10086&otp=654321&msg=2") || otpPayload["unread_count"] != float64(2) {
 		t.Fatalf("unexpected rich OTP push payload: %v", otpPayload)
 	}
 
@@ -506,5 +518,83 @@ func TestIntegrationPushBuildsRichPayloadsAndAIUpgrade(t *testing.T) {
 	var aiPushCount int
 	if err := a.db.QueryRow("SELECT COUNT(*) FROM push_jobs WHERE message_id=3 AND device_id=?", d.ID).Scan(&aiPushCount); err != nil || aiPushCount != 1 {
 		t.Fatalf("AI OTP discovery did not enqueue push job: count=%d err=%v", aiPushCount, err)
+	}
+}
+
+func TestIntegrationPushGenericHidesQueuedOTPAndDoesNotRepeatAfterAI(t *testing.T) {
+	a, d := pushFixture(t)
+	ctx := context.Background()
+	if _, err := a.db.Exec("UPDATE messages SET body='Synthetic code 123456' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec("INSERT INTO contacts (phone,name) VALUES ('synthetic','Synthetic issuer')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec("INSERT INTO message_analysis (message_id,otp,expires_at,rule_version,state,lease_token,revision) VALUES (1,'',0,1,'processing','claim',1)"); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := a.claimPushJobs(ctx, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("claim", err)
+	}
+	if raw, err := a.buildPushPayload(ctx, jobs[0]); err != nil || string(raw) != pushMessagePayload {
+		t.Fatal("queued verification message did not produce the fixed generic alert", err)
+	}
+	sent := 0
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		sent++
+		ttl, err := strconv.Atoi(r.Header.Get("TTL"))
+		if err != nil || ttl <= 0 || ttl > 300 || r.Header.Get("Content-Encoding") != "aes128gcm" {
+			t.Error("generic delivery must have a short encrypted lifetime")
+		}
+		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	if err := a.deliverPushJob(ctx, client, jobs[0]); err != nil || sent != 1 {
+		t.Fatal("queued generic delivery", err)
+	}
+	var gen int64
+	if err := a.db.QueryRow("SELECT generation FROM ai_settings WHERE id=1").Scan(&gen); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.finishAnalysis(ctx, &analysisJob{ID: 1, Token: "claim", Settings: AISettings{Generation: gen}}, "otp", "123456", "", false); err != nil {
+		t.Fatal(err)
+	}
+	var jobsLeft int
+	var classified bool
+	if err := a.db.QueryRow("SELECT (SELECT COUNT(*) FROM push_jobs WHERE device_id=?),otp<>'' FROM message_analysis WHERE message_id=1", d.ID).Scan(&jobsLeft, &classified); err != nil || jobsLeft != 0 || !classified {
+		t.Fatal("AI update must persist without a second generic notification", err)
+	}
+	if raw, err := a.buildPushPayload(ctx, jobs[0]); err != nil || string(raw) != pushMessagePayload {
+		t.Fatal("classified OTP changed the generic alert", err)
+	}
+}
+
+func TestIntegrationPushFreshnessBoundsRetriesAndRejectsInvalidSources(t *testing.T) {
+	a, d := pushFixture(t)
+	addPushJobs(t, a, d, 6)
+	now := time.Now()
+	if _, err := a.db.Exec(`UPDATE messages SET
+timestamp=CASE id WHEN 1 THEN ? WHEN 2 THEN ? WHEN 6 THEN ? ELSE timestamp END,
+direction=IF(id=3,'out','in'), historical=(id=4), device_id=IF(id=5,?,device_id)`,
+		now.Add(-6*time.Minute).UnixMilli(), now.Add(time.Minute).UnixMilli(), now.Add(-4*time.Minute).UnixMilli(), d.ID); err != nil {
+		t.Fatal(err)
+	}
+	sent := 0
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		sent++
+		ttl, err := strconv.Atoi(r.Header.Get("TTL"))
+		if err != nil || ttl <= 0 || ttl > 60 {
+			t.Errorf("TTL exceeded the remaining minute: %d", ttl)
+		}
+		header := make(http.Header)
+		header.Set("Retry-After", "120")
+		return &http.Response{StatusCode: 429, Header: header, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	if err := a.processPushBatch(context.Background(), client, now); err != nil {
+		t.Fatal(err)
+	}
+	var jobsLeft int
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM push_jobs").Scan(&jobsLeft); err != nil || sent != 1 || jobsLeft != 0 || a.pushDropped.Load() != 6 {
+		t.Fatalf("unexpected delivery eligibility or retry count sent=%d pending=%d dropped=%d err=%v", sent, jobsLeft, a.pushDropped.Load(), err)
 	}
 }
