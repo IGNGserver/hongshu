@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "Hongshu";
+"NSLocalNetworkUsageDescription" = "Connect to the Hongshu Hub you specify on your local network.";
+"NSFaceIDUsageDescription" = "Unlock Hongshu to view your messages and verification codes.";

@@ -1,0 +1,311 @@
+import Foundation
+import XCTest
+
+@testable import Hongshu
+
+private func sample(
+    _ id: Int64, peer: String = "DEMO", line: String = "Home",
+    outbound: Bool = false, code: String = "", expiry: Int64 = 0
+) -> Message {
+    let analysis = Analysis(
+        otp: code, expiresAt: expiry, category: "", manual: false,
+        state: "complete", error: "", revision: 20)
+    return Message(
+        id: id, deviceID: "phone-a", receiver: line, sender: peer, body: "Synthetic \(id) \(code)",
+        timestamp: 500, subscriptionID: 2, contact: "", historical: false,
+        direction: outbound ? "out" : "in", analysis: analysis, unreadCount: 1)
+}
+
+private func page(
+    _ items: [Message], next: String? = nil, head: Int64? = 500,
+    epoch: Int64 = 1, cached: Bool = false
+) -> ReaderPage {
+    ReaderPage(messages: items, more: next != nil, nextCursor: next, head: head, epoch: epoch, cached: cached)
+}
+
+@MainActor
+private final class PageFixture: ReaderPageSource {
+    var showsAIResults = false
+    var results: [Result<ReaderPage, HubError>] = []
+    var calls: [(MessageQuery, String?)] = []
+    var inspected: [(Int64, String)] = []
+    var lookupResult: Message?
+    var pending: CheckedContinuation<ReaderPage, Never>?
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func waitUntilRequested() async {
+        if pending == nil { await withCheckedContinuation { waiting = $0 } }
+    }
+
+    func conversations(_ query: MessageQuery, cursor: String?) async throws -> ReaderPage {
+        calls.append((query, cursor))
+        guard !results.isEmpty else { throw HubError.invalidResponse }
+        return try results.removeFirst().get()
+    }
+
+    func messages(_ query: MessageQuery, before: Int64?) async throws -> ReaderPage {
+        calls.append((query, before.map(String.init)))
+        if query.q == "delayed" {
+            return await withCheckedContinuation {
+                pending = $0
+                waiting?.resume()
+                waiting = nil
+            }
+        }
+        guard !results.isEmpty else { throw HubError.invalidResponse }
+        return try results.removeFirst().get()
+    }
+
+    func lookup(id: Int64, sender: String) async throws -> Message? {
+        inspected.append((id, sender))
+        return lookupResult
+    }
+}
+
+final class PresentationTests: XCTestCase {
+    func testLayoutTracksWindowAndReadableWidth() {
+        XCTAssertEqual(ReaderLayout.resolve(width: 1200, compact: true, accessibility: false), .compact)
+        XCTAssertEqual(ReaderLayout.resolve(width: 600, compact: false, accessibility: false), .compact)
+        XCTAssertEqual(ReaderLayout.resolve(width: 820, compact: false, accessibility: false), .double)
+        XCTAssertEqual(ReaderLayout.resolve(width: 820, compact: false, accessibility: true), .compact)
+        XCTAssertEqual(ReaderLayout.resolve(width: 1366, compact: false, accessibility: true), .triple)
+    }
+
+    func testLocalContactRequiresAnUnambiguousCompleteNumber() throws {
+        let local = try XCTUnwrap(LocalNumber(name: "Display", number: "+86 (138) 0000-0000"))
+        XCTAssertTrue(local.matches("13800000000"))
+        XCTAssertTrue(local.matches("008613800000000"))
+        XCTAssertFalse(local.matches("0000000"))
+        XCTAssertFalse(local.matches("+4413800000000"))
+        XCTAssertFalse(local.matches("8613800000000"))
+        XCTAssertFalse(local.matches("13800000000 ext1"))
+        XCTAssertNil(LocalNumber(name: "Example", number: "HELPDESK"))
+        XCTAssertNil(LocalNumber(name: "Example", number: "12345"))
+        let foreign = try XCTUnwrap(LocalNumber(name: "Example", number: "+1 (202) 555-0101"))
+        XCTAssertTrue(foreign.matches("+12025550101"))
+        XCTAssertFalse(foreign.matches("2025550101"))
+    }
+
+    func testCodePreviewNeverContainsRecognizedDigitsAndExpiryIsStrict() {
+        let item = sample(101, code: "001-A2", expiry: 10_000)
+        XCTAssertFalse(item.preview(hidden: false).contains(item.analysis.otp))
+        XCTAssertFalse(item.preview(hidden: true).contains(item.body))
+        XCTAssertTrue(item.codeAvailable(at: 9_999))
+        XCTAssertFalse(item.codeAvailable(at: 10_000))
+        XCTAssertFalse(sample(102, outbound: true, code: "001-A2").codeAvailable(at: 10))
+        XCTAssertTrue(sample(103, code: "004").codeAvailable(at: 60_000_000))
+        XCTAssertFalse(sample(104).codeAvailable(at: 5))
+        XCTAssertEqual(sample(104).preview(hidden: false), sample(104).body)
+    }
+
+    func testExternalDestinationShowsTheActualHostAndRejectsUntrustedSchemes() throws {
+        let web = try XCTUnwrap(URL(string: "https://origin.example:8443/path?site=other.example"))
+        XCTAssertEqual(MessageLink(web)?.authority, "origin.example:8443")
+        for raw in [
+            "http://origin.example", "https://alias@other.example", "file:///local", "hongshu://inbox", "https://origin.example:0/",
+        ] {
+            XCTAssertNil(MessageLink(try XCTUnwrap(URL(string: raw))))
+        }
+    }
+
+    func testPageWindowRejectsMixedHeadsEpochsAndCyclicCursors() throws {
+        let scope = SearchScope()
+        var initial = PageWindow()
+        try initial.add(page([sample(103)], next: "opaque"), for: scope)
+        for invalid in [
+            page([sample(102, peer: "OTHER")], head: 501),
+            page([sample(102, peer: "OTHER")], epoch: 2),
+            page([sample(102, peer: "OTHER")], next: "opaque"),
+            page([sample(103, peer: "OTHER")]),
+            page([sample(102)]),
+            page([], next: "more"),
+            page([], cached: true),
+        ] {
+            var candidate = initial
+            XCTAssertThrowsError(try candidate.add(invalid, for: scope))
+        }
+        XCTAssertEqual(initial.items.map(\.id), [103])
+    }
+
+    @MainActor
+    func testCursorResetReplacesAllOldHeadsAndRestartsOnce() async {
+        let store = PageFixture()
+        store.results = [
+            .success(page([sample(103)], next: "cursor")),
+            .failure(.cursorReset),
+            .success(page([sample(109)], head: 501)),
+        ]
+        let rows = PagedReader()
+        let scope = SearchScope(query: MessageQuery(q: "Synthetic"))
+        await rows.load(scope, from: store)
+        await rows.load(scope, from: store, append: true)
+        XCTAssertEqual(store.calls.map { $0.1 }, [nil, "cursor", nil])
+        XCTAssertTrue(store.calls.allSatisfy { $0.0 == scope.query })
+        XCTAssertEqual(rows.items.map(\.id), [109])
+        XCTAssertFalse(rows.more)
+        store.results = [.failure(.cursorReset), .failure(.cursorReset)]
+        await rows.load(scope, from: store)
+        XCTAssertNotNil(rows.error)
+        XCTAssertEqual(store.calls.count, 5)
+        XCTAssertEqual(rows.items.map(\.id), [109])
+    }
+
+    @MainActor
+    func testLocalContactSearchScansAllHeadsButSendsNoSelectedFields() async throws {
+        let contact = try XCTUnwrap(LocalNumber(name: "Selected", number: "13800000000"))
+        let scope = SearchScope(
+            query: MessageQuery(q: contact.name, sender: contact.phone),
+            result: .messages, local: contact)
+        let store = PageFixture()
+        store.results = [
+            .success(page([sample(303, peer: "0000000")], next: "page-2")),
+            .success(page([sample(302, peer: "13800000000"), sample(301, peer: "+8613800000000")])),
+        ]
+        let browser = BrowserState(.conversations)
+        browser.pick(contact)
+        await browser.rows.load(scope, from: store)
+        XCTAssertEqual(browser.rows.scanned, 3)
+        XCTAssertEqual(browser.rows.items.map(\.id), [302, 301])
+        XCTAssertEqual(store.calls.count, 2)
+        XCTAssertTrue(store.calls.allSatisfy { $0.0.parameters.isEmpty })
+        browser.select(try XCTUnwrap(browser.rows.items.last))
+        XCTAssertEqual(browser.thread?.scope.query, MessageQuery(sender: "+8613800000000"))
+        browser.clearContact()
+        XCTAssertNil(browser.localNumber)
+        XCTAssertNil(browser.scope.local)
+        XCTAssertNil(browser.rows.displayed)
+        XCTAssertTrue(browser.rows.items.isEmpty)
+        XCTAssertNil(browser.thread)
+    }
+
+    @MainActor
+    func testDelayedResponseCannotOverwriteNewSearch() async throws {
+        let store = PageFixture()
+        let rows = PagedReader()
+        let delayed = SearchScope(query: MessageQuery(q: "delayed"), result: .messages)
+        let newer = SearchScope(query: MessageQuery(q: "current"), result: .messages)
+        store.results = [.success(page([sample(140)]))]
+        let pending = Task { await rows.load(delayed, from: store) }
+        await store.waitUntilRequested()
+        let resume = try XCTUnwrap(store.pending)
+        await rows.load(newer, from: store)
+        resume.resume(returning: page([sample(101)]))
+        await pending.value
+        XCTAssertEqual(rows.displayed, newer)
+        XCTAssertEqual(rows.items.map(\.id), [140])
+        XCTAssertNil(rows.error)
+    }
+
+    @MainActor
+    func testDualSIMNeedsFullThreadAndDisplayedRecordBeforeRead() async {
+        let store = PageFixture()
+        store.results = [
+            .success(page([sample(103), sample(101)])),
+            .success(page([sample(103), sample(102, line: "Work"), sample(101)])),
+        ]
+        let thread = ThreadState(sender: "DEMO", filter: MessageQuery(sim: "Home", device: "phone-a"), focusID: 103)
+        await thread.reload(from: store)
+        XCTAssertNil(thread.readBoundary)
+        thread.showFullThread()
+        XCTAssertNil(thread.readBoundary)
+        await thread.reload(from: store)
+        XCTAssertEqual(thread.readBoundary?.id, 103)
+        thread.anchor = 102
+        XCTAssertEqual(thread.readBoundary?.id, 102)
+        thread.anchor = 99
+        XCTAssertNil(thread.readBoundary)
+        thread.anchor = nil
+        XCTAssertNil(thread.readBoundary)
+    }
+
+    @MainActor
+    func testOldSearchHitUsesOneLookupAndKeepsScrollWhenNewSMSArrives() async {
+        let store = PageFixture()
+        store.lookupResult = sample(2)
+        store.results = [
+            .success(page([sample(140), sample(139)])),
+            .success(page([sample(141), sample(140), sample(139)])),
+        ]
+        let thread = ThreadState(sender: "DEMO", focusID: 2)
+        await thread.reload(from: store)
+        XCTAssertEqual(store.inspected.map { $0.0 }, [2])
+        XCTAssertEqual(thread.focusedMessage?.id, 2)
+        thread.anchor = 139
+        await thread.reload(from: store)
+        XCTAssertEqual(thread.anchor, 139)
+        XCTAssertTrue(thread.newMessages)
+    }
+
+    @MainActor
+    func testLookupCannotEscapeLineCategoryOrPeer() async {
+        let store = PageFixture()
+        let filter = MessageQuery(sim: "Home", device: "phone-a", group: "otp")
+        let thread = ThreadState(sender: "DEMO", filter: filter, focusID: 101)
+        for invalid in [
+            sample(102, code: "001"),
+            sample(101, peer: "OTHER", code: "001"),
+            sample(101, line: "Work", code: "001"),
+            sample(101),
+        ] {
+            store.results = [.success(page([]))]
+            store.lookupResult = invalid
+            await thread.reload(from: store)
+            XCTAssertNil(thread.focusedMessage)
+            XCTAssertTrue(thread.lookupFailed)
+            XCTAssertNil(thread.readBoundary)
+        }
+        store.results = [.success(page([]))]
+        store.lookupResult = sample(101, code: "001")
+        await thread.reload(from: store)
+        XCTAssertEqual(thread.focusedMessage?.id, 101)
+        XCTAssertFalse(thread.lookupFailed)
+        thread.showRecent()
+        XCTAssertNil(thread.focusedMessage)
+        XCTAssertNil(thread.focusID)
+    }
+
+    @MainActor
+    func testReturningToSameInboxKeepsLoadedResultsAndClearsModalState() async {
+        let scene = ReaderScene(id: UUID())
+        let store = PageFixture()
+        store.results = [.success(page([sample(140)]))]
+        await scene.inbox.rows.load(scene.inbox.scope, from: store)
+        scene.inbox.showingFilter = true
+        scene.inbox.select(sample(140))
+        scene.showInbox()
+        XCTAssertFalse(scene.inbox.showingFilter)
+        XCTAssertNil(scene.inbox.thread)
+        XCTAssertEqual(scene.inbox.rows.items.map(\.id), [140])
+        scene.showSource("phone-a", line: "Home")
+        store.results = [.success(page([sample(101)]))]
+        await scene.inbox.rows.load(scene.inbox.scope, from: store)
+        scene.showSource("phone-a", line: "Home")
+        XCTAssertEqual(scene.inbox.rows.items.map(\.id), [101])
+    }
+
+    @MainActor
+    func testTwoWindowsKeepIndependentDestinationFilterAndThread() {
+        let left = ReaderScene(id: UUID())
+        let right = ReaderScene(id: UUID())
+        left.showSource("phone-a", line: "Home")
+        left.inbox.thread = ThreadState(sender: "DEMO", filter: left.inbox.scope.query, focusID: 101)
+        left.inbox.anchor = 101
+        right.destination = .codes
+        right.codes.thread = ThreadState(sender: "OTHER", filter: right.codes.scope.query)
+        XCTAssertEqual(left.visiblePeer, "DEMO")
+        XCTAssertEqual(right.visiblePeer, "OTHER")
+        let second = ReaderScene(id: UUID())
+        second.open(sender: "DEMO", messageID: 101, filter: left.inbox.scope.query)
+        XCTAssertEqual(second.inbox.thread?.scope.query.sim, "Home")
+        XCTAssertEqual(second.inbox.thread?.scope.query.device, "phone-a")
+        XCTAssertNil(second.inbox.thread?.readBoundary)
+        XCTAssertEqual(left.inbox.scope.query.sim, "Home")
+        XCTAssertEqual(left.inbox.anchor, 101)
+        XCTAssertTrue(right.inbox.scope.query.sim.isEmpty)
+        XCTAssertEqual(right.codes.scope.query.group, "otp")
+        XCTAssertFalse(right.codes.thread?.fullThread ?? true)
+        right.showInbox()
+        XCTAssertNil(right.visiblePeer)
+        XCTAssertEqual(left.visiblePeer, "DEMO")
+    }
+}
