@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "鸿枢";
+"NSLocalNetworkUsageDescription" = "连接你指定的局域网鸿枢中枢，以查看同步的短信。";
+"NSFaceIDUsageDescription" = "解锁鸿枢以查看短信和验证码。";

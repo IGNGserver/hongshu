@@ -24,6 +24,7 @@ jobs:
       web: ${{ steps.plan.outputs.web }}
       container: ${{ steps.plan.outputs.container }}
       android: ${{ steps.plan.outputs.android }}
+      ios: ${{ steps.plan.outputs.ios }}
     steps:
       - name: Check out repository and history
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -53,8 +54,35 @@ jobs:
           fi
           python3 scripts/ci-scope.py --mode "$mode" --base "$base" --head "$head" >> "$GITHUB_OUTPUT"
 
+  ios:
+    name: ios
+    needs: scope
+    if: needs.scope.outputs.ios == 'true'
+    runs-on: xcode-27
+    # Two sequential devices (5m build + 20m cold start and tests each), then archive.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test on iPhone and iPad 27 and verify the unsigned device archive
+        run: bash ios/ci.sh
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          IOS_BUILD_DIR: ${{ runner.temp }}/hongshu-ios
+      - name: Upload unsigned IPA and checksum for personal testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hongshu-ios-unsigned
+          path: ${{ runner.temp }}/hongshu-ios/dist/
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
   verify:
     name: verify
+    needs: [scope, ios]
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -81,6 +109,17 @@ jobs:
           base=${PR_BASE_SHA:-$(git merge-base HEAD "origin/$DEFAULT_BRANCH")}
           git diff --check "$base" HEAD
           git show --format= --check HEAD
+      - name: Require the iOS result when selected
+        if: always()
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          IOS_SELECTED: ${{ needs.scope.outputs.ios }}
+          IOS_RESULT: ${{ needs.ios.result }}
+        run: |
+          case "$SCOPE_RESULT:$IOS_SELECTED:$IOS_RESULT" in
+            success:true:success|success:false:skipped) ;;
+            *) echo "Scope=$SCOPE_RESULT ios=$IOS_SELECTED result=$IOS_RESULT"; exit 1 ;;
+          esac
 
   server:
     needs: scope

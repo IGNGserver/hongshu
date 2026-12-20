@@ -1,0 +1,273 @@
+import SwiftUI
+import UIKit
+
+struct SettingsView: View {
+    @Environment(ReaderStore.self) private var store
+    @Environment(ReaderScene.self) private var scene
+    @Environment(\.dismiss) private var dismiss
+    @State private var signingOut = false
+    @State private var clearing = false
+    @State private var running = false
+    @State private var failure: String?
+
+    var body: some View {
+        @Bindable var store = store
+        NavigationStack {
+            Form {
+                connection
+                Section {
+                    NavigationLink {
+                        NotificationSettings()
+                    } label: {
+                        Label("Reminders", systemImage: "bell")
+                    }
+                    .accessibilityIdentifier("settings.reminders")
+                    Picker("Appearance", selection: $store.appearance) {
+                        Text("System").tag(ReaderAppearance.system)
+                        Text("Light").tag(ReaderAppearance.light)
+                        Text("Dark").tag(ReaderAppearance.dark)
+                    }
+                }
+                privacy
+                Section("About") {
+                    LabeledContent("App version", value: Bundle.main.object(forInfoDictionaryKey: "HongshuVersion") as? String ?? "–")
+                    LabeledContent("Hub version", value: store.me?.version ?? "–")
+                    Text("Renew free Personal Team signing before expiry. Keep the same team and bundle identifier.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
+                    Button("Sign out", role: .destructive) { signingOut = true }
+                        .accessibilityIdentifier("settings.logout")
+                } footer: {
+                    Text("Signing out clears this installation. If you also use the Home Screen web app, sign out there separately.")
+                }
+            }
+            .disabled(running)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
+            .confirmationDialog("Sign out of this Hub?", isPresented: $signingOut, titleVisibility: .visible) {
+                Button("Sign out", role: .destructive) { run { await store.logout() } }
+                    .accessibilityIdentifier("settings.confirmLogout")
+            } message: {
+                Text("This clears local messages and unsent read updates in every window. It leaves your Hub history intact.")
+            }
+            .confirmationDialog("Clear cached messages?", isPresented: $clearing, titleVisibility: .visible) {
+                Button("Clear cache", role: .destructive) { run { try await store.clearCache() } }
+            } message: {
+                Text("This removes saved messages from this installation. Your Hub history remains available.")
+            }
+            .alert(
+                "Settings could not be updated",
+                isPresented: Binding(
+                    get: { failure != nil }, set: { if !$0 { failure = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(verbatim: failure ?? "")
+            }
+        }
+    }
+
+    private var connection: some View {
+        Section("Connection") {
+            if let me = store.me {
+                LabeledContent("Hub", value: me.title)
+                LabeledContent("Address", value: store.origin)
+                LabeledContent("This device", value: me.device.name)
+                if store.syncCursor < me.cursor {
+                    ProgressView(
+                        "Catching up",
+                        value: Double(store.syncCursor),
+                        total: Double(me.cursor)
+                    )
+                }
+            }
+            if !store.online {
+                Label("Offline", systemImage: "wifi.slash")
+            } else if store.connected {
+                Label("Live updates connected", systemImage: "bolt.horizontal.circle")
+            } else {
+                Label("Reconnecting", systemImage: "arrow.clockwise")
+            }
+            LabeledContent("Last sync") {
+                if let date = store.lastSync {
+                    Text(date, format: .dateTime.month().day().hour().minute())
+                } else {
+                    Text("Not yet synced")
+                }
+            }
+            if store.pendingReads > 0 {
+                Label("Pending read updates · \(store.pendingReads)", systemImage: "clock")
+            }
+            if let message = store.failure {
+                Label(message, systemImage: "exclamationmark.triangle")
+            }
+            Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
+                run { await store.refresh() }
+            }
+            .disabled(store.syncing)
+        }
+    }
+
+    private var privacy: some View {
+        @Bindable var store = store
+        return Section {
+            Toggle("Hide message previews", isOn: $store.hidePreviews)
+            Toggle(
+                "Require device authentication",
+                isOn: Binding(
+                    get: { store.appLock },
+                    set: { value in run { try await store.setAppLock(value) } }
+                ))
+            if store.appLock {
+                Button("Lock now", systemImage: "lock") { store.lock() }
+            }
+            if let contact = scene.inbox.localNumber {
+                LabeledContent("Local contact", value: contact.name.isEmpty ? contact.phone : contact.name)
+                Button("Forget selected contact") { scene.inbox.clearContact() }
+            }
+            LabeledContent("Cached messages", value: store.cacheCount.formatted())
+            Button("Clear cache", role: .destructive) { clearing = true }
+        } header: {
+            Text("Privacy and storage")
+        } footer: {
+            Text("Previews hide recognized codes. In Conversations, pick a contact number to match in this window.")
+        }
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !running else { return }
+        running = true
+        Task {
+            defer { running = false }
+            do { try await operation() } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct NotificationSettings: View {
+    @Environment(ReaderStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    @State private var busy = false
+    @State private var failure: String?
+    @State private var testScheduled = false
+
+    var body: some View {
+        Form {
+            Section {
+                option(.inApp, title: "In-app only", detail: "Read live updates while the app is open.")
+                option(
+                    .local, title: "Occasional background checks",
+                    detail: "The system decides when to run. Checks may be hours apart or never run. Locked data can prevent them.")
+                if store.canOfferWebPush {
+                    option(
+                        .web, title: "Home Screen web app",
+                        detail: "Use a separate web sign-in for generic alerts. Tapping an alert opens the web app.")
+                } else {
+                    Text("Home Screen alerts require a reachable Hub with generic Web Push enabled.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("For urgent codes, open Hongshu and sync. This installation has no native remote push service.")
+            }
+            if let message = failure {
+                Label(message, systemImage: "exclamationmark.triangle")
+            }
+            if store.reminderMode == .local || store.notificationDenied {
+                local
+            }
+            if store.reminderMode == .web && store.canOfferWebPush {
+                web
+            }
+        }
+        .navigationTitle("Reminders")
+        .navigationBarTitleDisplayMode(.inline)
+        .disabled(busy)
+    }
+
+    private func option(_ mode: ReminderMode, title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
+        Button {
+            run { try await store.setReminderMode(mode) }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if store.reminderMode == mode {
+                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(store.reminderMode == mode ? .isSelected : [])
+    }
+
+    private var local: some View {
+        Section {
+            Text(verbatim: store.notificationStatus)
+            Text(verbatim: store.refreshStatus)
+            if let request = store.refreshRequested {
+                LabeledContent("Last request", value: request.formatted())
+            }
+            if let runDate = store.refreshExecuted {
+                LabeledContent("Last background check", value: runDate.formatted())
+            } else {
+                Text("The system hasn’t run a check yet.")
+            }
+            if store.notificationDenied, let settings = URL(string: UIApplication.openSettingsURLString) {
+                Button("Open System Settings") { openURL(settings) }
+            } else if store.reminderMode == .local {
+                Button("Schedule a test alert") {
+                    run {
+                        try await store.testNotification()
+                        testScheduled = true
+                    }
+                }
+                if testScheduled { Text("Test scheduled. Leave the app to see the alert.") }
+            }
+        } header: {
+            Text("Local reminders")
+        } footer: {
+            Text("A scheduled test only checks notification presentation. It cannot verify background refresh.")
+        }
+    }
+
+    private var web: some View {
+        Section {
+            Text("In Safari, add your trusted Hub to the Home Screen as a web app.")
+            Text("Launch its icon and sign in separately. That web session is an administrator and has its own privacy settings.")
+            Text("Enable notifications there. Check a test SMS on the lock screen. Only a generic alert should appear.")
+            Text("Old alerts can show previews. Verify that all workers are updated and older deliveries have expired.")
+            if let date = store.webConfirmed {
+                LabeledContent("Last verified by you", value: date.formatted())
+            }
+            Button("I verified a generic alert") { store.webConfirmed = Date() }
+        } header: {
+            Text("Set up web alerts")
+        } footer: {
+            Text("The web subscription is independent. To stop alerts, unsubscribe and sign out in the web app.")
+        }
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        failure = nil
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await operation() } catch { failure = error.localizedDescription }
+        }
+    }
+}

@@ -1,0 +1,197 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		D673D93CA11078DE27C033FF = {isa = PBXFileSystemSynchronizedRootGroup; path = Hongshu; sourceTree = "<group>"; };
+		A20A3F91FEEE5D79F4ECAC84 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Hongshu.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C561ECDEFB157987DF37D842 = {isa = PBXFileSystemSynchronizedRootGroup; path = HongshuTests; sourceTree = "<group>"; };
+		3F88F7078C6606526F595254 = {isa = PBXFileReference; explicitFileType = wrapper.xctest; path = HongshuTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		808D2271558F99244EE8CEDB = {isa = PBXFileSystemSynchronizedRootGroup; path = HongshuUITests; sourceTree = "<group>"; };
+		7B7FC24EBA1EBCEE5DE9853C = {isa = PBXFileReference; explicitFileType = wrapper.xctest; path = HongshuUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7963EB4FF231A9B8BA68C2DF = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Project.xcconfig; sourceTree = "<group>"; };
+		CFE5C2AFF3A7C907DD837028 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = App.plist; sourceTree = "<group>"; };
+		106C8179C8469BEFD071E545 = {isa = PBXGroup; children = (A20A3F91FEEE5D79F4ECAC84, 3F88F7078C6606526F595254, 7B7FC24EBA1EBCEE5DE9853C, ); name = Products; sourceTree = "<group>"; };
+		6C29C06AB8A0D678A6B67705 = {
+			isa = PBXGroup;
+			children = (D673D93CA11078DE27C033FF, C561ECDEFB157987DF37D842, 808D2271558F99244EE8CEDB, 7963EB4FF231A9B8BA68C2DF, CFE5C2AFF3A7C907DD837028, 106C8179C8469BEFD071E545, );
+			sourceTree = "<group>";
+		};
+		736800BF80CEF849CCC0FBFF = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		99E433417A70C5F7326FD1AC = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		8AFF41669271E16E91938907 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		2F456D0CE84777C7A645BA19 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HONGSHU_BUNDLE)";
+				INFOPLIST_FILE = App.plist;
+				"INFOPLIST_FILE[sdk=iphonesimulator*]" = Simulator.plist;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			};
+			name = Debug;
+		};
+		9E9F378CB4184DA505441290 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HONGSHU_BUNDLE)";
+				INFOPLIST_FILE = App.plist;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			};
+			name = Release;
+		};
+		8FFE94190B8E5F7C2E8B2AF3 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (2F456D0CE84777C7A645BA19, 9E9F378CB4184DA505441290, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5897A14DBDEBBE8CB73DAA63 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8FFE94190B8E5F7C2E8B2AF3;
+			buildPhases = (736800BF80CEF849CCC0FBFF, 99E433417A70C5F7326FD1AC, 8AFF41669271E16E91938907, );
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (D673D93CA11078DE27C033FF, );
+			name = Hongshu;
+			productName = Hongshu;
+			productReference = A20A3F91FEEE5D79F4ECAC84;
+			productType = "com.apple.product-type.application";
+		};
+		11DFAF5053586F63E28CF468 = {isa = PBXContainerItemProxy; containerPortal = 50D09E7DE691743E3565AA78; proxyType = 1; remoteGlobalIDString = 5897A14DBDEBBE8CB73DAA63; remoteInfo = Hongshu; };
+		8BB2CBF6680A26D0560BBD04 = {isa = PBXTargetDependency; target = 5897A14DBDEBBE8CB73DAA63; targetProxy = 11DFAF5053586F63E28CF468; };
+		009447D5D70007D0562903C4 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		E9B9FA69A04F4462D4545D65 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A255E4C379E2C2463B8548DB = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B23B18A7AFE024B923B3EA3C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HONGSHU_BUNDLE).tests";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Hongshu.app/Hongshu";
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		40643B4C587D6F05FC8BC3CF = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HONGSHU_BUNDLE).tests";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Hongshu.app/Hongshu";
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		BDB54AFB7DEEE5FFB57B4429 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B23B18A7AFE024B923B3EA3C, 40643B4C587D6F05FC8BC3CF, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FDCAF1ED3EF51E12C981A517 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BDB54AFB7DEEE5FFB57B4429;
+			buildPhases = (009447D5D70007D0562903C4, E9B9FA69A04F4462D4545D65, A255E4C379E2C2463B8548DB, );
+			buildRules = ();
+			dependencies = (8BB2CBF6680A26D0560BBD04, );
+			fileSystemSynchronizedGroups = (C561ECDEFB157987DF37D842, );
+			name = HongshuTests;
+			productName = HongshuTests;
+			productReference = 3F88F7078C6606526F595254;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		D887F420DC94F770AF7348DB = {isa = PBXContainerItemProxy; containerPortal = 50D09E7DE691743E3565AA78; proxyType = 1; remoteGlobalIDString = 5897A14DBDEBBE8CB73DAA63; remoteInfo = Hongshu; };
+		8D7932B6A23DA5E8EAAE9285 = {isa = PBXTargetDependency; target = 5897A14DBDEBBE8CB73DAA63; targetProxy = D887F420DC94F770AF7348DB; };
+		A66915DD9C7CD68E00DD3E0F = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		43A7F50761DD1DC16FDEC379 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		E064A8B8988BC62B71C88F58 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		67B835101200BA22D5880340 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HONGSHU_BUNDLE).uitests";
+				TEST_TARGET_NAME = Hongshu;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		AE901EF9BD455955FE01694C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HONGSHU_BUNDLE).uitests";
+				TEST_TARGET_NAME = Hongshu;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		9EAB64B6B5B7589EF16AA4A3 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (67B835101200BA22D5880340, AE901EF9BD455955FE01694C, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F99C86DC4FF35C8FE4D8C980 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9EAB64B6B5B7589EF16AA4A3;
+			buildPhases = (A66915DD9C7CD68E00DD3E0F, 43A7F50761DD1DC16FDEC379, E064A8B8988BC62B71C88F58, );
+			buildRules = ();
+			dependencies = (8D7932B6A23DA5E8EAAE9285, );
+			fileSystemSynchronizedGroups = (808D2271558F99244EE8CEDB, );
+			name = HongshuUITests;
+			productName = HongshuUITests;
+			productReference = 7B7FC24EBA1EBCEE5DE9853C;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		F0670F18C3B61FB3A9642F4B = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7963EB4FF231A9B8BA68C2DF;
+			buildSettings = {
+				ENABLE_TESTABILITY = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				ONLY_ACTIVE_ARCH = YES;
+			};
+			name = Debug;
+		};
+		C76B83AC2A354F0059CE4954 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7963EB4FF231A9B8BA68C2DF;
+			buildSettings = {
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			};
+			name = Release;
+		};
+		8C184FE87D7EA202C588A8B4 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (F0670F18C3B61FB3A9642F4B, C76B83AC2A354F0059CE4954, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		50D09E7DE691743E3565AA78 = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; };
+			buildConfigurationList = 8C184FE87D7EA202C588A8B4;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, "zh-Hans", );
+			mainGroup = 6C29C06AB8A0D678A6B67705;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 106C8179C8469BEFD071E545;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (5897A14DBDEBBE8CB73DAA63, FDCAF1ED3EF51E12C981A517, F99C86DC4FF35C8FE4D8C980, );
+		};
+	};
+	rootObject = 50D09E7DE691743E3565AA78;
+}

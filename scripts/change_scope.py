@@ -2,7 +2,7 @@
 """Fail-closed change classification shared by CI and release evidence checks.
 
 Only repository-relative POSIX paths are accepted. Anything not deliberately
-classified as metadata, server, web, android, or container is a full-scope
+classified as metadata, server, web, android, ios, or container is a full-scope
 change. Shared contracts, database migrations, scripts, and workflow changes
 also force the full validation set.
 """
@@ -12,10 +12,11 @@ import subprocess
 from pathlib import Path
 from typing import Iterable
 
-JOB_KEYS = ("server", "web", "container", "android")
+JOB_KEYS = ("server", "web", "container", "android", "ios")
 METADATA_PATHS = {
     "VERSION",
     "README.md",
+    "ios/README.md",
     "AGENTS.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
@@ -41,6 +42,8 @@ def classify_path(path: str) -> str:
         return "metadata"
     if path.startswith("docs/") or path.startswith("website/"):
         return "metadata"
+    if path.startswith("ios/"):
+        return "ios"
     if path.startswith("android/"):
         return "android"
     if path.startswith("server/"):
@@ -57,7 +60,7 @@ def classify_path(path: str) -> str:
 def plan_for_files(files: Iterable[str]) -> dict[str, bool]:
     categories = {classify_path(path) for path in files}
     if "full" in categories:
-        return {"full": True, "server": True, "web": True, "container": True, "android": True}
+        return all_jobs_plan()
     # Browser smoke validates the server together with the Web build, and the
     # container contains both. A Web-only change therefore revalidates both.
     server = "server" in categories or "web" in categories
@@ -70,15 +73,16 @@ def plan_for_files(files: Iterable[str]) -> dict[str, bool]:
         "web": web,
         "container": container,
         "android": android,
+        "ios": "ios" in categories,
     }
 
 
 def all_jobs_plan() -> dict[str, bool]:
-    return {"full": True, "server": True, "web": True, "container": True, "android": True}
+    return dict.fromkeys(("full", *JOB_KEYS), True)
 
 
 def metadata_only_plan() -> dict[str, bool]:
-    return {"full": False, "server": False, "web": False, "container": False, "android": False}
+    return dict.fromkeys(("full", *JOB_KEYS), False)
 
 
 def git(args: list[str], *, root: Path | None = None) -> subprocess.CompletedProcess[str]:

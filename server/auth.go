@@ -22,7 +22,10 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
+const iosViewer = "ios"
+
 type app struct {
+	detailedPush                      bool
 	db                                *sql.DB
 	origin, vapidPublic, vapidPrivate string
 	passwordSalt, passwordHash        []byte
@@ -173,6 +176,25 @@ func (a *app) lookup(r *http.Request) (Device, error) {
 	err := a.db.QueryRowContext(r.Context(), "SELECT id,name,kind,admin,upload,notify,revoked,created_at FROM devices WHERE token_hash=? AND revoked=FALSE", hash(token)).Scan(&d.ID, &d.Name, &d.Kind, &d.Admin, &d.Upload, &d.Notify, &d.Revoked, &d.Created)
 	return d, err
 }
+
+// New authenticated routes stay closed to the native viewer until reviewed.
+// Match the registered method and pattern, excluding ServeMux's implicit HEAD.
+func iosViewerAllowed(r *http.Request) bool {
+	if r.Method+" "+r.URL.Path != r.Pattern {
+		return false
+	}
+	switch r.Pattern {
+	case "GET /api/me", "GET /api/metadata", "GET /api/recent",
+		"GET /api/conversations", "GET /api/messages", "GET /api/sync",
+		"GET /api/analysis", "GET /api/analysis/counts", "GET /api/read-state",
+		"GET /api/settings", "GET /api/ws",
+		"POST /api/messages/read", "POST /api/logout":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *app) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d, e := a.lookup(r)
@@ -182,6 +204,10 @@ func (a *app) auth(next http.HandlerFunc) http.HandlerFunc {
 			} else {
 				fail(w, 503, "database_unavailable")
 			}
+			return
+		}
+		if d.Kind == iosViewer && !iosViewerAllowed(r) {
+			fail(w, 403, "forbidden")
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), deviceKey{}, d)))
@@ -290,13 +316,15 @@ func (a *app) loginHandler(w http.ResponseWriter, r *http.Request) {
 	if in.Kind != nil && *in.Kind != "" {
 		kind = *in.Kind
 	}
-	if kind != "web" && kind != "android" {
+	if kind != "web" && kind != "android" && kind != iosViewer {
 		fail(w, 400, "invalid_device")
 		return
 	}
 	name := "Web browser"
 	if kind == "android" {
 		name = "Android phone"
+	} else if kind == iosViewer {
+		name = "iPhone / iPad"
 	}
 	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
 		if !validName(*in.Name) {
@@ -321,9 +349,9 @@ func (a *app) loginHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"device": d, "token": token})
 }
 func insertDevice(ctx context.Context, tx *sql.Tx, name, kind string, admin bool) (Device, string, error) {
-	d := Device{ID: random(16), Name: name, Kind: kind, Admin: admin, Notify: true, Created: time.Now().UnixMilli()}
+	d := Device{ID: random(16), Name: name, Kind: kind, Admin: admin, Notify: kind != iosViewer, Created: time.Now().UnixMilli()}
 	token := random(32)
-	_, e := tx.ExecContext(ctx, "INSERT INTO devices (id,name,kind,token_hash,admin,notify,created_at) VALUES (?,?,?,?,?,TRUE,?)", d.ID, d.Name, d.Kind, hash(token), admin, d.Created)
+	_, e := tx.ExecContext(ctx, "INSERT INTO devices (id,name,kind,token_hash,admin,notify,created_at) VALUES (?,?,?,?,?,?,?)", d.ID, d.Name, d.Kind, hash(token), admin, d.Notify, d.Created)
 	if e == nil {
 		_, e = tx.ExecContext(ctx, "UPDATE metadata_clock SET revision=revision+1 WHERE id=1")
 	}

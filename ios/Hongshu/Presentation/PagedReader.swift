@@ -1,0 +1,151 @@
+import Foundation
+import Observation
+
+@MainActor
+protocol ReaderPageSource: AnyObject {
+    var showsAIResults: Bool { get }
+    func conversations(_ query: MessageQuery, cursor: String?) async throws -> ReaderPage
+    func messages(_ query: MessageQuery, before: Int64?) async throws -> ReaderPage
+    func lookup(id: Int64, sender: String) async throws -> Message?
+}
+
+extension ReaderStore: ReaderPageSource {
+    var showsAIResults: Bool { me?.aiEnabled == true }
+}
+
+/// A validated result window. It never advances the reliable sync cursor.
+struct PageWindow {
+    private(set) var items: [Message] = []
+    private(set) var cached = false
+    private(set) var more = false
+    private(set) var nextCursor: String?
+    private(set) var before: Int64?
+    private(set) var scanned = 0
+    private var head: Int64?
+    private var epoch: Int64?
+    private var seenCursors: Set<String> = []
+    private var seenIDs: Set<Int64> = []
+    private var seenPeers: Set<String> = []
+
+    mutating func add(_ page: ReaderPage, for scope: SearchScope) throws {
+        if let epoch, epoch != page.epoch { throw HubError.epochChanged }
+        if epoch != nil, cached != page.cached { throw HubError.cursorReset }
+        if scope.result == .conversations {
+            if epoch != nil, head != page.head { throw HubError.cursorReset }
+            if !page.cached, page.head == nil { throw HubError.cursorReset }
+            if page.more {
+                guard let next = page.nextCursor, !next.isEmpty,
+                    seenCursors.insert(next).inserted
+                else { throw HubError.cursorReset }
+            }
+        }
+        if page.more, page.messages.isEmpty { throw HubError.cursorReset }
+        for message in page.messages {
+            guard message.id > 0, seenIDs.insert(message.id).inserted else {
+                throw HubError.cursorReset
+            }
+            if scope.result == .conversations {
+                guard seenPeers.insert(message.sender).inserted,
+                    page.head.map({ $0 >= message.id }) ?? page.cached
+                else { throw HubError.cursorReset }
+            }
+            guard scope.query.sender.isEmpty || message.sender == scope.query.sender,
+                scope.query.device.isEmpty || message.deviceID == scope.query.device,
+                scope.query.sim.isEmpty || message.receiver == scope.query.sim
+            else {
+                throw HubError.cursorReset
+            }
+            if let local = scope.local, !local.matches(message.sender) { continue }
+            items.append(message)
+        }
+        scanned += page.messages.count
+        cached = page.cached
+        epoch = page.epoch
+        head = page.head
+        more = page.more
+        nextCursor = page.nextCursor
+        before = page.messages.last?.id
+    }
+}
+
+/// One per visible browser or thread. Keep the previous successful result
+/// visible until a replacement is ready, including during incremental search.
+@MainActor @Observable
+final class PagedReader {
+    private var window = PageWindow()
+    private var generation = UUID()
+    private(set) var displayed: SearchScope?
+    private(set) var loading = false
+    private(set) var scanned = 0
+    private(set) var error: String?
+    private(set) var groupUnavailable = false
+
+    var items: [Message] { window.items }
+    var cached: Bool { window.cached }
+    var more: Bool { window.more }
+
+    func cancel() {
+        generation = UUID()
+        loading = false
+    }
+
+    func clear() {
+        cancel()
+        window = PageWindow()
+        displayed = nil
+        error = nil
+        scanned = 0
+    }
+
+    func load(_ scope: SearchScope, from store: any ReaderPageSource, append: Bool = false) async {
+        let request = scope.effective
+        if append, loading || !more || displayed != request { return }
+
+        let token = UUID()
+        generation = token
+        loading = true
+        scanned = 0
+        error = nil
+        groupUnavailable = false
+        defer { if generation == token { loading = false } }
+
+        // When a refresh interrupts browsing, retain the depth of the current
+        // query. A new search starts at the first page.
+        let target = displayed == request && !append ? window.scanned : 0
+        var candidate = append ? window : PageWindow()
+        var restarted = false
+        do {
+            repeat {
+                do {
+                    try Task.checkCancellation()
+                    let page: ReaderPage
+                    switch request.result {
+                    case .conversations:
+                        page = try await store.conversations(request.query, cursor: candidate.nextCursor)
+                    case .messages:
+                        page = try await store.messages(request.query, before: candidate.before)
+                    }
+                    try Task.checkCancellation()
+                    guard token == generation else { return }
+                    try candidate.add(page, for: request)
+                    scanned = candidate.scanned
+                } catch HubError.cursorReset where !restarted && request.result == .conversations {
+                    // An invalid cursor or changed head invalidates the entire chain.
+                    guard token == generation else { return }
+                    restarted = true
+                    candidate = PageWindow()
+                    scanned = 0
+                    continue
+                }
+                if !candidate.more || (request.local == nil && candidate.scanned >= target) { break }
+            } while true
+            guard token == generation else { return }
+            window = candidate
+            displayed = request
+        } catch {
+            guard token == generation, !Task.isCancelled else { return }
+            if case HubError.aiDisabled = error { groupUnavailable = true }
+            self.error = error.localizedDescription
+        }
+    }
+}

@@ -51,3 +51,15 @@ test-results/
 *.sql.gz
 *.dump
 runtime-data/
+
+# Xcode and isolated simulator inputs
+ios/Version.xcconfig
+ios/**/Loopback.json
+ios/**/xcuserdata/
+ios/**/DerivedData/
+ios/**/__pycache__/
+*.xcuserstate
+*.xcarchive/
+*.xcresult/
+*.mobileprovision
+*.ipa

@@ -227,7 +227,19 @@ WHERE c.id=1`, device(r).ID).Scan(&seq, &epoch, &title, &metadataRevision, &call
 		return
 	}
 	serverTiming(w, started)
-	writeJSON(w, 200, map[string]any{"device": device(r), "cursor": seq, "epoch": epoch, "title": title, "vapid_public_key": a.vapidPublic, "push_subscribed": pushSubscribed, "version": buildVersion, "ai_enabled": aiEnabled, "ai_paused": aiPaused, "analysis_revision": analysisRevision, "metadata_revision": metadataRevision, "global_watermark_id": watermark, "unread_count": unread, "call_cursor": callSeq, "features": hubFeatures})
+	features := hubFeatures
+	if device(r).Kind == iosViewer {
+		features = viewerFeatures
+		callSeq = 0
+	}
+	writeJSON(w, 200, map[string]any{
+		"device": device(r), "cursor": seq, "epoch": epoch, "title": title,
+		"vapid_public_key": a.vapidPublic, "push_subscribed": pushSubscribed,
+		"push_preview_mode": a.pushPreviewMode(), "version": buildVersion,
+		"ai_enabled": aiEnabled, "ai_paused": aiPaused, "analysis_revision": analysisRevision,
+		"metadata_revision": metadataRevision, "global_watermark_id": watermark,
+		"unread_count": unread, "call_cursor": callSeq, "features": features,
+	})
 }
 func timeDurationMS(d time.Duration) string {
 	return strconv.FormatFloat(float64(d)/float64(time.Millisecond), 'f', 2, 64)
@@ -279,7 +291,7 @@ func (a *app) updateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	_, e = tx.ExecContext(r.Context(), "UPDATE devices SET name=COALESCE(?,name),upload=IF(kind='android',COALESCE(?,upload),FALSE),notify=COALESCE(?,notify) WHERE id=? AND revoked=FALSE", in.Name, in.Upload, in.Notify, id)
+	_, e = tx.ExecContext(r.Context(), "UPDATE devices SET name=COALESCE(?,name),upload=IF(kind='android',COALESCE(?,upload),FALSE),notify=IF(kind='ios',FALSE,COALESCE(?,notify)) WHERE id=? AND revoked=FALSE", in.Name, in.Upload, in.Notify, id)
 	if e != nil {
 		fail(w, 503, "database_unavailable")
 		return

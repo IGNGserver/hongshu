@@ -48,6 +48,10 @@ func run(ctx context.Context, args []string) error {
 	if len(password) == 0 || len(password) > 1024 {
 		return fmt.Errorf("HONGSHU_PASSWORD must contain 1 to 1024 bytes")
 	}
+	previewMode := env("HONGSHU_PUSH_PREVIEW_MODE", "generic")
+	if previewMode != "generic" && previewMode != "detailed" {
+		return fmt.Errorf("HONGSHU_PUSH_PREVIEW_MODE must be generic or detailed")
+	}
 	cfg, err := loadDatabaseConfig()
 	if err != nil {
 		return err
@@ -86,6 +90,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	a.detailedPush = previewMode == "detailed"
 	if err = a.configureTrustedProxies(os.Getenv("TRUSTED_PROXY_CIDRS")); err != nil {
 		return err
 	}

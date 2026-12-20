@@ -331,6 +331,26 @@ let wsOpenSyncTimer = null;
 const seenOtpBannerKeys = new Set();
 let pendingNotificationTarget = null;
 
+function detailedPushEnabled() {
+  return state.me?.push_preview_mode === "detailed";
+}
+
+// A generic alert never selects a thread or advances its shared read state.
+function openNotificationInbox() {
+  if (!state.me || state.loggedOut) return;
+  contactSearchRequest++;
+  historyAbortController?.abort();
+  historyRequestId++;
+  state.pendingDisplayedRead = null;
+  state.sender = state.q = state.sim = state.device = "";
+  state.messages = [];
+  state.seenMessageId = 0;
+  state.group = "all";
+  state.page = "inbox";
+  state.view = "sms";
+  if (typeof document !== "undefined" && document.querySelector?.("#app")) shell();
+}
+
 function parseNotificationHash(rawHash) {
   const hash = typeof rawHash === "string" ? rawHash : "";
   const fragment = hash.startsWith("#") ? hash.slice(1) : (hash.includes("#") ? hash.slice(hash.indexOf("#") + 1) : "");
@@ -2909,14 +2929,15 @@ function deviceRows() {
     const sims = state.sims.filter((s) => s.device_id === d.id);
     const current = d.id === state.me?.device?.id;
     const trailing = el("div");
-    trailing.append(el("span", "badge", d.revoked ? "已撤销" : current ? "本浏览器" : d.kind === "android" ? "Android 手机" : "Web 浏览器"));
+    const kind = d.kind === "android" ? "Android 手机" : d.kind === "ios" ? "iOS / iPadOS" : "Web 浏览器";
+    trailing.append(el("span", "badge", d.revoked ? "已撤销" : current ? "本浏览器" : kind));
     if (state.me?.device?.admin && !d.revoked) {
       trailing.append(button("撤销设备", () => revokeDevice(d.id), "text-button"));
     }
     return settingsRow({
       icon: d.kind === "android" ? ICONS.phoneAndroid : ICONS.devices,
       title: d.name,
-      summary: sims.length ? sims.map((s) => `${s.label || "SIM"} ${s.phone}`).join(" · ") : d.kind === "android" ? "暂无 SIM 信息" : "浏览器会话",
+      summary: sims.length ? sims.map((s) => `${s.label || "SIM"} ${s.phone}`).join(" · ") : d.kind === "android" ? "暂无 SIM 信息" : d.kind === "ios" ? "短信查看设备" : "浏览器会话",
       trailing,
       cls: "device-card",
     });
@@ -3017,13 +3038,17 @@ function settingsView() {
   const status = el("p", "settings-summary notification-state", availability.ready ? "正在读取通知状态…" : "通知已关闭");
   status.setAttribute("aria-live", "polite");
   const summary = el("div", "notification-summary");
-  summary.append(status);
+  const previewHint = state.me?.push_preview_mode === "generic"
+    ? "中枢发送通用提醒。请先确认所有实例和网页均已更新。"
+    : detailedPushEnabled() ? "详细预览可能在锁屏显示号码、正文和验证码。"
+      : "无法确认中枢预览模式，通知可能包含短信内容。";
+  summary.append(status, el("p", "settings-summary notification-hint", previewHint));
   if (!availability.ready) summary.append(el("p", "settings-summary notification-hint", availability.message));
   const sendTest = button("发送测试通知", async () => {
     sendTest.disabled = true;
     try {
       await api("/push/test", "POST", {});
-      toast("测试通知已发送");
+      toast("推送服务已接受，请检查设备通知");
     } finally {
       sendTest.disabled = toggle.getAttribute("aria-checked") !== "true";
     }
@@ -3325,7 +3350,7 @@ function disconnect({ clearBadge = true } = {}) {
 function surfaceArrivedOtpAndFallbackNotice(previousCursor) {
   if (!Array.isArray(state.conversations) || !state.conversations.length) return;
   const freshIncoming = state.conversations.filter(
-    (c) => c && !isOutgoing(c) && (c.unread_count || 0) > 0 && (c.id || 0) > previousCursor,
+    (c) => c && !c.historical && !isOutgoing(c) && (c.unread_count || 0) > 0 && (c.id || 0) > previousCursor,
   );
   if (!freshIncoming.length) return;
 
@@ -3347,7 +3372,25 @@ function surfaceArrivedOtpAndFallbackNotice(previousCursor) {
     typeof Notification === "function" &&
     Notification.permission === "granted"
   ) {
-    for (const item of freshIncoming.slice(0, 3)) {
+    // A reconnect can reveal older messages long after the Hub's Push window.
+    const now = Date.now();
+    const timely = freshIncoming.filter(c =>
+      c.timestamp <= now && now - c.timestamp < 5 * 60_000 &&
+      (!c.analysis?.expires_at || c.analysis.expires_at > now));
+    if (!timely.length) return;
+    const generation = state.generation;
+    if (!detailedPushEnabled()) {
+      try {
+        const notice = new Notification("鸿枢", { body: "有新短信", tag: "hongshu-new" });
+        notice.onclick = () => {
+          if (generation !== state.generation) return;
+          openNotificationInbox();
+          window.focus?.();
+        };
+      } catch { /* Some browsers only support ServiceWorker notifications. */ }
+      return;
+    }
+    for (const item of timely.slice(0, 3)) {
       const label = displayContact(item.sender, item.contact || "") || item.sender || "鸿枢";
       const otp = item.analysis?.otp || "";
       const title = otp ? `验证码 ${otp} · ${label}` : `${label} · 鸿枢`;
@@ -3358,6 +3401,7 @@ function surfaceArrivedOtpAndFallbackNotice(previousCursor) {
           renotify: true,
         });
         notice.onclick = () => {
+          if (generation !== state.generation || !detailedPushEnabled()) return;
           try { if (typeof window !== "undefined") window.focus?.(); } catch { /* ignore */ }
           void openNotificationTarget({
             sender: item.sender,
@@ -3387,6 +3431,11 @@ export async function handlePushUpdate(event) {
     return;
   }
   if (event.data?.type === "NOTIFICATION_OPEN") {
+    if (!detailedPushEnabled() || event.data.url === "/") {
+      openNotificationInbox();
+      await catchUp();
+      return;
+    }
     const hashTarget = parseNotificationHash(event.data.url) || {};
     await openNotificationTarget({
       sender: event.data.sender || hashTarget.sender || "",
@@ -3535,7 +3584,7 @@ async function catchUp() {
     }
     if (typeof me.unread_count === "number") {
       state.unreadCount = me.unread_count;
-      updateAppBadge(state.unreadCount);
+      updateAppBadge(detailedPushEnabled() ? state.unreadCount : 0);
       if (state.unreadCount === 0) void clearDeliveredNotifications({ all: true });
     }
     const metadataNeeded = !metadataUpdatedAt || (me.metadata_revision != null ? me.metadata_revision !== metadataRevision : Date.now() - metadataUpdatedAt >= 60000);
@@ -3611,7 +3660,7 @@ async function start() {
   const sessionGeneration = state.generation;
   if (typeof state.me.unread_count === "number") {
     state.unreadCount = state.me.unread_count;
-    updateAppBadge(state.unreadCount);
+    updateAppBadge(detailedPushEnabled() ? state.unreadCount : 0);
   }
   if (sessionGeneration !== state.generation || !state.me || state.loggedOut) return;
   loadingMark("authenticated");
@@ -3619,7 +3668,7 @@ async function start() {
   loadingMark("shell");
   const queuedTarget = pendingNotificationTarget || initialTarget;
   pendingNotificationTarget = null;
-  if (queuedTarget) {
+  if (queuedTarget && detailedPushEnabled()) {
     void openNotificationTarget({ ...queuedTarget, fromClick: true });
   }
   void reloadLocalContacts().catch(error => toast(error.message));

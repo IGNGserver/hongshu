@@ -18,9 +18,10 @@ func (a *app) unreadWithinTx(ctx context.Context, tx *sql.Tx, watermark int64, e
 
 func (a *app) markRead(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Sender    string `json:"sender"`
-		MessageID int64  `json:"message_id"`
-		All       bool   `json:"all"`
+		Sender        string `json:"sender"`
+		MessageID     int64  `json:"message_id"`
+		All           bool   `json:"all"`
+		ExpectedEpoch *int64 `json:"expected_epoch"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -33,6 +34,19 @@ func (a *app) markRead(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_sender")
 		return
 	}
+	viewer := device(r).Kind == iosViewer
+	if viewer && in.All {
+		fail(w, 403, "forbidden")
+		return
+	}
+	if viewer && in.MessageID == 0 {
+		fail(w, 400, "invalid_message_id")
+		return
+	}
+	if (viewer && in.ExpectedEpoch == nil) || (in.ExpectedEpoch != nil && *in.ExpectedEpoch <= 0) {
+		fail(w, 400, "invalid_revision")
+		return
+	}
 	tx, err := a.db.BeginTx(r.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		fail(w, 503, "database_unavailable")
@@ -40,13 +54,32 @@ func (a *app) markRead(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	var seq int64
-	if in.All {
-		// Global reads share ingestion's ordering: clock, then read_state.
-		if err = tx.QueryRowContext(r.Context(), "SELECT seq FROM sync_clock WHERE id=1 FOR UPDATE").Scan(&seq); err != nil {
+	if in.All || in.ExpectedEpoch != nil {
+		// Lock the restore generation through commit, before read_state as in ingestion.
+		var epoch int64
+		if err = tx.QueryRowContext(r.Context(), "SELECT seq,epoch FROM sync_clock WHERE id=1 FOR UPDATE").Scan(&seq, &epoch); err != nil {
 			fail(w, 503, "database_unavailable")
 			return
 		}
-		if in.MessageID > 0 {
+		if in.ExpectedEpoch != nil && *in.ExpectedEpoch != epoch {
+			fail(w, 409, "epoch_changed")
+			return
+		}
+		if viewer {
+			// Request body decoding can race with a logout. Re-check under
+			// the same clock -> device lock order as uploads.
+			var active bool
+			err = tx.QueryRowContext(r.Context(), "SELECT NOT revoked FROM devices WHERE id=? AND kind='ios' FOR SHARE", device(r).ID).Scan(&active)
+			if err == sql.ErrNoRows || (err == nil && !active) {
+				fail(w, 401, "unauthorized")
+				return
+			}
+			if err != nil {
+				fail(w, 503, "database_unavailable")
+				return
+			}
+		}
+		if in.All && in.MessageID > 0 {
 			seq = min(seq, in.MessageID)
 		}
 	}

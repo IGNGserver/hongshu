@@ -103,3 +103,27 @@ func TestPushRetryAfterAndStatusClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestPushGenericPayloadNeedsNoMessageOrOTPQuery(t *testing.T) {
+	a := &app{} // No database. Generic payloads must not even select content.
+	if a.pushPreviewMode() != "generic" {
+		t.Fatal("default preview mode must hide content")
+	}
+	for _, id := range []int64{1, 9007199254740993} {
+		got, err := a.buildPushPayload(context.Background(), claimedPush{messageID: id, device: "fixture"})
+		if err != nil || string(got) != `{"title":"鸿枢","body":"有新短信","tag":"hongshu-new","url":"/"}` {
+			t.Fatal("generic payload changed", err)
+		}
+		if queued, err := a.enqueueDiscoveredOTPPush(context.Background(), id, time.Now()); err != nil || queued {
+			t.Fatal("generic mode tried to enqueue for a late classification", err)
+		}
+	}
+}
+
+func TestPushRejectsUnknownPreviewMode(t *testing.T) {
+	t.Setenv("HONGSHU_PUSH_PREVIEW_MODE", "unknown")
+	t.Setenv("HONGSHU_PASSWORD", "synthetic")
+	if err := run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "HONGSHU_PUSH_PREVIEW_MODE") {
+		t.Fatal("expected invalid preview mode to stop startup")
+	}
+}
