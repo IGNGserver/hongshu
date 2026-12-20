@@ -172,38 +172,40 @@ jobs:
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/web/node_modules/playwright
           WEB_BUILD_DIR: ${{ runner.temp }}/hongshu/web
 
-      - name: Assemble and preflight deployment archive
+  ios:
+    name: iOS unsigned IPA
+    needs: prepare
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.release_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify checked-out release commit
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+      - name: Test on iPhone and iPad 27 and build unsigned IPA
+        run: bash ios/ci.sh
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          IOS_BUILD_DIR: ${{ runner.temp }}/hongshu-ios
+      - name: Verify IPA matches release version
         run: |
           set -euo pipefail
-          release="$RUNNER_TEMP/release-deployment"
-          deployment_stage="$RUNNER_TEMP/deployment-stage"
-          mkdir -p "$release"
-          rm -rf "$deployment_stage"
-          mkdir -p "$deployment_stage/scripts" "$deployment_stage/docs"
-          cp compose.yml compose.external.yml compose.external-backup.yml .env.example VERSION "$deployment_stage/"
-          cp scripts/backup.sh scripts/backup-healthcheck.sh scripts/compare-semver.sh scripts/init-deployment.sh scripts/next-restore-epoch.sh scripts/repair-read-watermarks.sql "$deployment_stage/scripts/"
-          cp docs/DEPLOYMENT.md docs/DATABASE.md "$deployment_stage/docs/"
-          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
-            -C "$deployment_stage" -cf - .env.example VERSION compose.yml compose.external.yml compose.external-backup.yml scripts docs | gzip -n > "$release/hongshu-${TAG}-deployment.tar.gz"
-          test "$(find "$release" -maxdepth 1 -type f | wc -l)" -eq 1
-          test -s "$release/hongshu-${TAG}-deployment.tar.gz"
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'compose.yml'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'compose.external.yml'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'compose.external-backup.yml'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'scripts/backup-healthcheck.sh'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'scripts/compare-semver.sh'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'scripts/init-deployment.sh'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'scripts/backup.sh'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'scripts/next-restore-epoch.sh'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'scripts/repair-read-watermarks.sql'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'docs/DEPLOYMENT.md'
-          tar -tzf "$release/hongshu-${TAG}-deployment.tar.gz" | grep -Fx 'docs/DATABASE.md'
-          (cd "$release" && sha256sum "hongshu-${TAG}-deployment.tar.gz" > SHA256SUMS)
-      - name: Upload deployment archive
+          out="$RUNNER_TEMP/hongshu-ios/dist"
+          ipa="$out/Hongshu-iOS-${VERSION}.ipa"
+          test -s "$ipa"
+          (cd "$out" && shasum -a 256 -c SHA256SUMS)
+      - name: Upload unsigned IPA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-deployment
-          path: ${{ runner.temp }}/release-deployment
+          name: release-ipa
+          path: ${{ runner.temp }}/hongshu-ios/dist
           retention-days: 7
           overwrite: true
           if-no-files-found: error
@@ -363,7 +365,7 @@ jobs:
 
   publish:
     name: Publish verified release set
-    needs: [prepare, server-web, android, image]
+    needs: [prepare, server-web, android, ios, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -393,26 +395,26 @@ jobs:
         with:
           name: release-apk
           path: ${{ runner.temp }}/artifacts/apk
-      - name: Download verified deployment archive
+      - name: Download verified unsigned IPA
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-deployment
-          path: ${{ runner.temp }}/artifacts/deployment
+          name: release-ipa
+          path: ${{ runner.temp }}/artifacts/ipa
       - name: Download scanned image metadata
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-image
           path: ${{ runner.temp }}/artifacts/image
-      - name: Verify artifact set and stage exactly two release assets
+      - name: Verify artifact set and stage release assets
         run: |
           set -euo pipefail
           apk_dir="$RUNNER_TEMP/artifacts/apk"
-          dep_dir="$RUNNER_TEMP/artifacts/deployment"
+          ipa_dir="$RUNNER_TEMP/artifacts/ipa"
           img_dir="$RUNNER_TEMP/artifacts/image"
           (cd "$apk_dir" && sha256sum -c SHA256SUMS)
-          (cd "$dep_dir" && sha256sum -c SHA256SUMS)
+          (cd "$ipa_dir" && sha256sum -c SHA256SUMS)
           test -s "$apk_dir/Hongshu-Android-${VERSION}.apk"
-          test -s "$dep_dir/hongshu-${TAG}-deployment.tar.gz"
+          test -s "$ipa_dir/Hongshu-iOS-${VERSION}.ipa"
           python3 - "$img_dir/image.json" "$RELEASE_IMAGE" >> "$GITHUB_ENV" <<'PY'
           import json
           import re
@@ -430,7 +432,7 @@ jobs:
           rm -rf "$release"
           mkdir -p "$release"
           cp "$apk_dir/Hongshu-Android-${VERSION}.apk" "$release/"
-          cp "$dep_dir/hongshu-${TAG}-deployment.tar.gz" "$release/"
+          cp "$ipa_dir/Hongshu-iOS-${VERSION}.ipa" "$release/"
           test "$(find "$release" -maxdepth 1 -type f | wc -l)" -eq 2
       - name: Stage publication metadata for the website workflow
         run: |

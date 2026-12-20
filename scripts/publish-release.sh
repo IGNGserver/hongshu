@@ -9,9 +9,9 @@ release="$HONGSHU_BUILD_DIR/release"
 state="$RUNNER_TEMP/publish-state"
 mkdir -p "$state"
 apk_asset="Hongshu-Android-${VERSION}.apk"
-deployment_asset="hongshu-${TAG}-deployment.tar.gz"
+ipa_asset="Hongshu-iOS-${VERSION}.ipa"
 release_notes="${RELEASE_NOTES_FILE:-docs/releases/${TAG}.md}"
-assets=("$apk_asset" "$deployment_asset")
+assets=("$apk_asset" "$ipa_asset")
 
 validate_asset_set() {
   local directory=$1 asset
@@ -21,7 +21,7 @@ validate_asset_set() {
   done
   while IFS= read -r -d '' asset; do
     asset=${asset##*/}
-    case " $apk_asset $deployment_asset " in
+    case " $apk_asset $ipa_asset " in
       *" $asset "*) ;;
       *) echo "Unexpected release asset: $asset" >&2; return 1 ;;
     esac
@@ -39,6 +39,10 @@ validate_release_notes() {
   grep -Fq '## 快捷下载' "$notes" || { echo 'Release notes must contain a 快捷下载 section' >&2; return 1; }
   grep -Fq "releases/download/$TAG/$apk_asset" "$notes" || {
     echo 'Release notes must contain a direct Android APK download link' >&2
+    return 1
+  }
+  grep -Fq "releases/download/$TAG/$ipa_asset" "$notes" || {
+    echo 'Release notes must contain a direct iOS IPA download link' >&2
     return 1
   }
 }
@@ -70,10 +74,10 @@ metadata_from_body() {
   test -n "$metadata" || { echo 'Release metadata journal is missing' >&2; return 1; }
   printf '%s\n' "$metadata" | jq -e . > "$state/metadata.json"
   jq -e --arg sha "$RELEASE_SHA" --arg image "$image" --arg version "$VERSION" \
-    --arg apk "$apk_asset" --arg deployment "$deployment_asset" \
+    --arg apk "$apk_asset" --arg ipa "$ipa_asset" \
     '.sha==$sha and .image==$image and .version==$version and (.digest|test("^sha256:[0-9a-f]{64}$")) and
      (.assets|type=="object") and (.assets|length==2) and
-     (.assets[$apk]|type=="string") and (.assets[$deployment]|type=="string")' \
+     (.assets[$apk]|type=="string") and (.assets[$ipa]|type=="string")' \
     "$state/metadata.json" >/dev/null
 }
 
@@ -170,7 +174,7 @@ else
     cat "$release_notes"
     printf '\n\n<!-- hongshu-release-metadata %s -->\n' "$(jq -c . "$state/metadata.json")"
   } > "$state/release-notes.md"
-  args=("$TAG" "$release/$deployment_asset" "$release/$apk_asset" --verify-tag --draft --title "Hongshu $TAG" --notes-file "$state/release-notes.md")
+  args=("$TAG" "$release/$apk_asset" "$release/$ipa_asset" --verify-tag --draft --title "Hongshu $TAG" --notes-file "$state/release-notes.md")
   if [[ "$IS_PRERELEASE" == true ]]; then args+=(--prerelease); fi
   gh release create "${args[@]}"
 fi

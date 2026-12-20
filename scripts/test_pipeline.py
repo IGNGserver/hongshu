@@ -521,9 +521,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("android-instrument.sh", ci)
         self.assertNotIn("connectedDebugAndroidTest", ci)
         self.assertIn("if: needs.scope.outputs.android == 'true'", ci)
-        for job in ("server-web:", "android:", "image:", "publish:"):
+        for job in ("server-web:", "android:", "ios:", "image:", "publish:"):
             self.assertIn(job, release)
-        self.assertIn("needs: [prepare, server-web, android, image]", release)
+        self.assertIn("needs: [prepare, server-web, android, ios, image]", release)
         self.assertIn("TRIVY_PLATFORM: linux/amd64", release)
         self.assertIn("TRIVY_PLATFORM: linux/arm64", release)
         self.assertIn("verify-android-release.py", release)
