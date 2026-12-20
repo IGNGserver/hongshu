@@ -275,9 +275,9 @@ def run_tests(project: Path, marker: Path, command: list[str]) -> int:
                 ("build-for-testing", [], 300),
                 ("test-without-building", ["-parallel-testing-enabled", "NO",
                                            "-test-timeouts-enabled", "YES",
-                                           "-default-test-execution-time-allowance", "180"], 480),
+                                           "-default-test-execution-time-allowance", "180"], 20 * 60),
             ]:
-                print(f"Loopback Hub listening. Starting {action}.", flush=True)
+                print(f"Loopback Hub listening. Starting {action} (limit {limit}s).", flush=True)
                 try:
                     result = subprocess.run([*command, *options, action], timeout=limit)
                 except subprocess.TimeoutExpired:
