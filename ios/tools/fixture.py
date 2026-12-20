@@ -273,9 +273,12 @@ def run_tests(project: Path, marker: Path, command: list[str]) -> int:
             # on a hosted Mac. Preserve time for cleanup and diagnostic logs.
             for action, options, limit in [
                 ("build-for-testing", [], 300),
-                ("test-without-building", ["-parallel-testing-enabled", "NO",
-                                           "-test-timeouts-enabled", "YES",
-                                           "-default-test-execution-time-allowance", "180"], 20 * 60),
+                ("unit-tests", ["-only-testing:HongshuTests", "-parallel-testing-enabled", "NO",
+                                  "-test-timeouts-enabled", "YES",
+                                  "-default-test-execution-time-allowance", "180"], 20 * 60),
+                ("ui-tests", ["-only-testing:HongshuUITests", "-parallel-testing-enabled", "NO",
+                               "-test-timeouts-enabled", "YES",
+                               "-default-test-execution-time-allowance", "180"], 20 * 60),
             ]:
                 print(f"Loopback Hub listening. Starting {action} (limit {limit}s).", flush=True)
                 try:

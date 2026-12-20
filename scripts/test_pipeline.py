@@ -379,7 +379,7 @@ sys.exit(int(sys.argv[2]) if action == sys.argv[3] else 0)
             root = pathlib.Path(tmp)
             for name in ("HongshuTests", "HongshuUITests"):
                 (root / name).mkdir()
-            steps = ["build-for-testing", "test-without-building"]
+            steps = ["build-for-testing", "unit-tests", "ui-tests"]
             for status, fail_at in ((65, steps[0]), (66, steps[1]), (0, "")):
                 record = root / "steps"
                 record.write_text("")
@@ -387,7 +387,8 @@ sys.exit(int(sys.argv[2]) if action == sys.argv[3] else 0)
                                          root, root / "sim", sys.executable, "-c", probe,
                                          root, str(status), fail_at], capture_output=True, text=True, timeout=30)
                 self.assertEqual(status, result.returncode, result.stderr)
-                self.assertEqual(steps[:1] if fail_at == steps[0] else steps, record.read_text().splitlines())
+                expected = steps[:1] if fail_at == steps[0] else steps[:2] if fail_at == steps[1] else steps
+                self.assertEqual(expected, record.read_text().splitlines())
                 self.assertFalse(list(root.rglob("Loopback.json")))
 
     def test_prepare_keeps_tests_and_ats_out_of_device_build(self):
