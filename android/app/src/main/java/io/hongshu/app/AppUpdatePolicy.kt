@@ -63,7 +63,7 @@ internal object AppUpdatePolicy {
             for (j in 0 until assets.length()) {
                 val asset = assets.optJSONObject(j) ?: continue
                 val name = asset.optString("name")
-                if (name !in setOf("Hongshu-Android-$version.apk", "hongshu-v$version-android.apk")) continue
+                if (name !in setOf("hongshu-android-v$version.apk", "Hongshu-Android-$version.apk", "hongshu-v$version-android.apk")) continue
                 val url = asset.optString("browser_download_url")
                 if (!url.startsWith("https://github.com/$REPOSITORY/releases/download/$tag/") || url.substringAfterLast('/') != name) continue
                 val rawSize = asset.opt("size")

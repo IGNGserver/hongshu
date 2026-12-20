@@ -269,7 +269,7 @@ class AndroidVerificationTests(unittest.TestCase):
             )
             for tool in (apksigner, aapt):
                 tool.chmod(0o700)
-            apk = root / "Hongshu-Android-0.2.0-alpha.29.apk"
+            apk = root / "hongshu-android-v0.2.0-alpha.29.apk"
             apk.write_bytes(b"not-a-real-apk")
             env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"])
             return run_script(

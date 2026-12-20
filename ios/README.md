@@ -24,7 +24,7 @@ open "$work/ios/Hongshu.xcodeproj"
 
 `Hongshu validation` 的 `ios` 作业使用 [xcode-27](https://github.blog/changelog/2026-10-15-xcode-27-runner-image-generally-available/) 镜像，校验 Apple 芯片、工具链、SDK 版本和两类模拟器，串行运行 XCTest 与 XCUITest。CI 选择 Xcode 27.2。测试服务先绑定回环端口并写好两份测试配置。每台设备先用 `build-for-testing` 编译，成功后分别用 `test-without-building` 执行 `HongshuTests` 和 `HongshuUITests`，避免宿主进程和 UI 测试启动重叠。每台模拟器的测试阶段含冷启动和 UI 测试进程启动，最多 20 分钟。单项测试默认限时 180 秒。任一阶段超时或失败均会中止 CI。每次拉起仅监听 `127.0.0.1` 随机端口的临时 HTTP / WebSocket 服务。随机口令只写入构建区的测试资源，测试结束即清理。只有模拟器 Debug 路径可连此回环服务。此项验证 Apple 客户端与协议替身的交互，Go 和真实 MySQL 契约由 Linux 作业检查。
 
-`ios/` 源码和构建工具变化、共享契约或全量范围会触发此作业。纯文档及单独 `VERSION` 变化保留轻量验证，始终测试版本编码。CI 使用 Release 配置对通用 iOS 真机目标禁用签名，检查二进制、版本、平台、设备族、图标、启动屏、敏感权限和测试资源隔离，生成并校验 ZIP。Actions 保留 `hongshu-ios-unsigned` 七天，内含 `Hongshu-iOS-<VERSION>.ipa` 与 SHA-256 清单。不会发布或部署。下载并解压 Actions 产物后可在目录内运行 `shasum -a 256 -c SHA256SUMS`。
+`ios/` 源码和构建工具变化、共享契约或全量范围会触发此作业。纯文档及单独 `VERSION` 变化保留轻量验证，始终测试版本编码。CI 使用 Release 配置对通用 iOS 真机目标禁用签名，检查二进制、版本、平台、设备族、图标、启动屏、敏感权限和测试资源隔离，生成并校验 ZIP。Actions 保留 `hongshu-ios-unsigned` 七天，内含 `hongshu-ios-v<VERSION>.ipa` 与 SHA-256 清单。不会发布或部署。下载并解压 Actions 产物后可在目录内运行 `shasum -a 256 -c SHA256SUMS`。
 
 ## 免费签名与验收边界
 

@@ -31,8 +31,7 @@ class AppUpdatesTest {
         shadowOf(app.packageManager).installPackage(info)
     }
 
-    private fun release(version: String, preview: Boolean = false, checksum: Boolean = true): JSONObject {
-        val name = "Hongshu-Android-$version.apk"
+    private fun release(version: String, preview: Boolean = false, checksum: Boolean = true, name: String = "hongshu-android-v$version.apk"): JSONObject {
         return JSONObject().put("tag_name", "v$version").put("prerelease", preview).put("draft", false)
             .put("published_at", "2026-10-26T00:00:00Z").put("body", "test")
             .put("assets", JSONArray().put(JSONObject().put("name", name).put("size", 12).put("state", "uploaded")
@@ -58,6 +57,8 @@ class AppUpdatesTest {
         val blocked = release("1.2.0").also { it.getJSONArray("assets").getJSONObject(0).put("versionCode", 1) }
         val source = feed(release("2.0.0", checksum = false), blocked, release("1.1.0"))
         assertEquals("1.1.0", AppUpdatePolicy.select(source, "1.0.0", 1, false)?.version)
+        val legacy = feed(release("1.1.0", name = "Hongshu-Android-1.1.0.apk"))
+        assertEquals("1.1.0", AppUpdatePolicy.select(legacy, "1.0.0", 1, false)?.version)
         assertThrows(IllegalArgumentException::class.java) {
             AppUpdatePolicy.select(JSONObject(source).put("repository", "other/repo").toString(), "1.0.0", 1, true)
         }
