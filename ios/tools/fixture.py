@@ -8,8 +8,11 @@ import json
 import os
 import secrets
 import socket
+import subprocess
 import sys
+import threading
 import time
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -239,23 +242,39 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Fixture(ThreadingHTTPServer):
-    def __init__(self, project: Path, marker: Path):
+    def __init__(self, marker: Path):
         super().__init__(("127.0.0.1", 0), Handler)
         self.marker = marker
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.sessions = []
+
+    def configure(self, project: Path, cleanup: ExitStack) -> None:
         for bundle in ("HongshuTests", "HongshuUITests"):
             session = Session(bundle)
             self.sessions.append(session)
             path = project / bundle / "Loopback.json"
             with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+                cleanup.callback(path.unlink, missing_ok=True)
                 json.dump(dict(port=self.server_port, password=session.password), file)
-        self.mark("ready")
 
     def mark(self, name):
         self.marker.with_suffix("." + name).write_text("ok\n")
 
 
+def run_tests(project: Path, marker: Path, command: list[str]) -> int:
+    # A cold simulator can starve a background Python process. Bind and prepare
+    # both bundles before invoking Xcode, without polling a startup deadline.
+    with Fixture(marker) as server, ExitStack() as cleanup:
+        server.configure(project, cleanup)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            print("Loopback Hub listening. Starting simulator tests.", flush=True)
+            return subprocess.run(command).returncode
+        finally:
+            server.shutdown()
+            worker.join()
+
+
 if __name__ == "__main__":
-    with Fixture(Path(sys.argv[1]), Path(sys.argv[2])) as server:
-        server.serve_forever()
+    raise SystemExit(run_tests(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:]))

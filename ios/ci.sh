@@ -28,14 +28,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd -P)
 work=$(mktemp -d "$out/build.XXXXXXXX")
 simulator=''
-hub=''
 cleanup_devices() {
-  if [[ -n "$hub" ]]; then
-    kill "$hub" 2>/dev/null || true
-    wait "$hub" 2>/dev/null || true
-    hub=''
-  fi
-  rm -f "$work/ios/HongshuTests/Loopback.json" "$work/ios/HongshuUITests/Loopback.json"
   if [[ -n "$simulator" ]]; then
     xcrun simctl shutdown "$simulator" 2>/dev/null || true
     xcrun simctl delete "$simulator" || return 1
@@ -44,9 +37,10 @@ cleanup_devices() {
 }
 cleanup() {
   cleanup_devices || echo "Could not remove temporary simulator $simulator" >&2
-  rm -rf "$work"
+  rm -r "$work"
 }
 trap cleanup EXIT
+trap 'echo "iOS validation failed at line $LINENO (status $?)" >&2' ERR
 python3 ios/tools/project.py prepare "$work"
 plutil -lint "$work/ios/"{App.plist,Simulator.plist,Hongshu.xcodeproj/project.pbxproj,Hongshu/PrivacyInfo.xcprivacy}
 common=(-project "$work/ios/Hongshu.xcodeproj" -scheme Hongshu -derivedDataPath "$work/DerivedData")
@@ -58,16 +52,10 @@ for type in "$phone" "$pad"; do
   echo "Testing $type on $runtime ($simulator)"
   xcrun simctl bootstatus "$simulator" -b
   marker="$work/$simulator"
-  python3 ios/tools/fixture.py "$work/ios" "$marker" &
-  hub=$!
-  for _ in {1..50}; do
-    [[ ! -s "$marker.ready" ]] || break
-    kill -0 "$hub"
-    sleep 0.2
-  done
-  test -s "$marker.ready"
-  xcodebuild "${common[@]}" -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
-    -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 180 test
+  echo "Simulator booted. Preparing loopback Hub for $type"
+  python3 ios/tools/fixture.py "$work/ios" "$marker" \
+    xcodebuild "${common[@]}" -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
+      -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 180 test
   test -s "$marker.roundtrip" || { echo "Missing authenticated WebSocket/sync/logout test"; exit 1; }
   test -s "$marker.ui" || { echo "Missing connected UI test"; exit 1; }
   cleanup_devices

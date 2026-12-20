@@ -357,6 +357,31 @@ class IOSVerificationTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 self.ios.version_settings(version)
 
+    def test_ios_fixture_is_ready_before_tests_and_propagates_their_exit_status(self):
+        probe = """
+import http.client, json, pathlib, sys
+configs = [pathlib.Path(sys.argv[1]) / name / 'Loopback.json'
+           for name in ('HongshuTests', 'HongshuUITests')]
+for path in configs:
+    assert path.stat().st_mode & 0o777 == 0o600
+    config = json.loads(path.read_text())
+    connection = http.client.HTTPConnection('127.0.0.1', config['port'], timeout=5)
+    connection.request('GET', '/healthz')
+    assert json.loads(connection.getresponse().read()) == {'status': 'ok'}
+    connection.close()
+sys.exit(int(sys.argv[2]))
+"""
+        with tempfile.TemporaryDirectory(prefix="hongshu-ios-fixture-") as tmp:
+            root = pathlib.Path(tmp)
+            for name in ("HongshuTests", "HongshuUITests"):
+                (root / name).mkdir()
+            for status in (65, 0):
+                result = subprocess.run([sys.executable, ROOT / "ios/tools/fixture.py",
+                                         root, root / "sim", sys.executable, "-c", probe,
+                                         root, str(status)], capture_output=True, text=True, timeout=30)
+                self.assertEqual(status, result.returncode, result.stderr)
+                self.assertFalse(list(root.rglob("Loopback.json")))
+
     def test_prepare_keeps_tests_and_ats_out_of_device_build(self):
         with tempfile.TemporaryDirectory(prefix="hongshu-ios-project-") as tmp:
             work = pathlib.Path(tmp)
