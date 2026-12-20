@@ -41,7 +41,7 @@ if pathlib.Path(sys.argv[0]).name=='jq':
   if 'test("^sha256:' in expression:valid=valid and isinstance(data.get('digest'),str) and len(data['digest'])==71 and data['digest'].startswith('sha256:')
   if '.assets|length==2' in expression:valid=valid and len(data.get('assets',{}))==2
   if '.assets[$apk]|type=="string"' in expression:valid=valid and isinstance(data['assets'].get(named['apk']),str)
-  if '.assets[$deployment]|type=="string"' in expression:valid=valid and isinstance(data['assets'].get(named['deployment']),str)
+  if '.assets[$ipa]|type=="string"' in expression:valid=valid and isinstance(data['assets'].get(named['ipa']),str)
   result=valid
  if isinstance(result,str) and flags.intersection({'-r','-er'}):print(result)
  else:print(json.dumps(result,separators=(',',':')))
@@ -115,10 +115,10 @@ class Operations(unittest.TestCase):
         release = self.root / 'build/release'
         release.mkdir(parents=True)
         for name in ('Hongshu-Android-0.1.0-alpha.99.apk',
-                     'hongshu-v0.1.0-alpha.99-deployment.tar.gz'):
+                     'Hongshu-iOS-0.1.0-alpha.99.ipa'):
             (release / name).write_text('synthetic fixture')
         self.notes = self.root / 'release-notes.md'
-        self.notes.write_text('''# Synthetic release\n\n## 本次更新\n\n- Synthetic fixture\n\n## 快捷下载\n\n- [APK](https://github.com/synthetic/hongshu/releases/download/v0.1.0-alpha.99/Hongshu-Android-0.1.0-alpha.99.apk)\n''')
+        self.notes.write_text('''# Synthetic release\n\n## 本次更新\n\n- Synthetic fixture\n\n## 快捷下载\n\n- [APK](https://github.com/synthetic/hongshu/releases/download/v0.1.0-alpha.99/Hongshu-Android-0.1.0-alpha.99.apk)\n\n- [IPA](https://github.com/synthetic/hongshu/releases/download/v0.1.0-alpha.99/Hongshu-iOS-0.1.0-alpha.99.ipa)''')
         self.env = dict(os.environ, PATH=str(tools)+':'+os.environ['PATH'], MOCK_STATE=str(self.state),
                         HONGSHU_BUILD_DIR=str(self.root/'build'), RUNNER_TEMP=str(self.root/'runner'),
                         RELEASE_NOTES_FILE=str(self.notes),
@@ -137,7 +137,7 @@ class Operations(unittest.TestCase):
         state=json.loads(self.state.read_text());state.update(values);self.state.write_text(json.dumps(state))
 
     def test_preflight_missing_asset_prevents_registry_build(self):
-        (self.root/'build/release/hongshu-v0.1.0-alpha.99-deployment.tar.gz').unlink()
+        (self.root/'build/release/Hongshu-iOS-0.1.0-alpha.99.ipa').unlink()
         self.assertNotEqual(0,self.run_publish())
         self.assertEqual(0,json.loads(self.state.read_text())['builds'])
 
@@ -150,6 +150,16 @@ class Operations(unittest.TestCase):
         (self.root/'build/release/IMAGE.json').write_text('must not be uploaded')
         self.assertNotEqual(0,self.run_publish())
         self.assertEqual(0,json.loads(self.state.read_text())['builds'])
+
+    def test_retired_deployment_and_sha256_assets_prevent_registry_build(self):
+        for retired in ('hongshu-v0.1.0-alpha.99-deployment.tar.gz', 'Hongshu-Android-0.1.0-alpha.99.apk.sha256'):
+            path = self.root/'build/release'/retired
+            path.write_text('retired asset')
+            try:
+                self.assertNotEqual(0,self.run_publish())
+                self.assertEqual(0,json.loads(self.state.read_text())['builds'])
+            finally:
+                path.unlink()
 
     def test_retired_server_tools_asset_prevents_registry_build(self):
         (self.root/'build/release/hongshu-v0.1.0-alpha.99-server-tools-linux-amd64.tar.gz').write_text('retired asset')
@@ -215,7 +225,7 @@ class Operations(unittest.TestCase):
 
     def test_corrupted_partial_draft_is_not_overwritten(self):
         self.update(fail_once=True);self.assertNotEqual(0,self.run_publish())
-        (self.root/'journal/hongshu-v0.1.0-alpha.99-deployment.tar.gz').write_text('tampered')
+        (self.root/'journal/Hongshu-iOS-0.1.0-alpha.99.ipa').write_text('tampered')
         self.env['RUNNER_TEMP']=str(self.root/'retry')
         self.assertNotEqual(0,self.run_publish())
         self.assertEqual(1,json.loads(self.state.read_text())['builds'])
@@ -353,7 +363,7 @@ exit 2
         release = self.root/'build/release'
         for file in release.iterdir():
             file.unlink()
-        for name in (f'Hongshu-Android-{version}.apk', f'hongshu-{tag}-deployment.tar.gz'):
+        for name in (f'Hongshu-Android-{version}.apk', f'Hongshu-iOS-{version}.ipa'):
             (release/name).write_text('synthetic stable fixture')
         self.notes.write_text(self.notes.read_text().replace('0.1.0-alpha.99', version))
         self.update(latest_tag=latest)
@@ -407,26 +417,14 @@ exit 2
                 self.assertNotIn(path,ignored)
 
 
-    def test_deployment_archive_sources_exist_in_the_repository(self):
-        """A renamed script must fail here, not during a release."""
+    def test_release_workflow_packages_apk_and_ipa_without_deployment_archive(self):
         workflow = (ROOT/'.github/workflows/release.yml').read_text()
-        stage = workflow.split('deployment_stage', 1)[1]
-        copied = set()
-        for line in stage.splitlines():
-            line = line.strip()
-            if not line.startswith('cp '):
-                continue
-            for token in line.split()[1:]:
-                token = token.strip('"\'')
-                if not token or token.startswith('-') or '$' in token:
-                    continue
-                if '/' not in token and '.' not in token:
-                    continue
-                copied.add(token)
-        self.assertGreaterEqual(len(copied), 10, copied)
-        for path in sorted(copied):
-            with self.subTest(path=path):
-                self.assertTrue((ROOT/path).is_file(), f'release archive copies missing {path}')
+        self.assertNotIn('deployment_stage', workflow)
+        self.assertNotIn('deployment.tar.gz', workflow)
+        self.assertNotIn('release-deployment', workflow)
+        self.assertIn('name: release-apk', workflow)
+        self.assertIn('name: release-ipa', workflow)
+        self.assertIn('Hongshu-iOS-${VERSION}.ipa', workflow)
 
     def test_current_version_has_release_notes_ready(self):
         """release.yml runs `test -s docs/releases/${TAG}.md` before publishing."""
