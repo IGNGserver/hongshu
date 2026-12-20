@@ -15,11 +15,18 @@ final class ReaderUITests: XCTestCase {
         continueAfterFailure = false
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
         let app = XCUIApplication()
+        // The preceding hosted XCTest bundle also launches Hongshu. Let that
+        // process finish before asking XCTest to launch with the UI fixture.
+        if !app.wait(for: .notRunning, timeout: 5) {
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "XCTest host did not exit")
+        }
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["HONGSHU_UI_PORT"] = String(fixture.port)
         app.launchEnvironment["HONGSHU_UI_PASSWORD"] = fixture.password
         app.launch()
         defer { app.terminate() }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
 
         // Never send a password through XCUIElement.typeText or the pasteboard.
         let connect = app.buttons["fixture.connect"]
