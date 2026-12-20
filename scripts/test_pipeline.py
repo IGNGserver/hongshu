@@ -370,6 +370,11 @@ for path in configs:
     assert json.loads(connection.getresponse().read()) == {'status': 'ok'}
     connection.close()
 action = sys.argv[-1]
+if action != 'build-for-testing':
+    assert action == 'test-without-building'
+    selectors = [arg for arg in sys.argv[4:] if arg.startswith('-only-testing:')]
+    assert len(selectors) == 1
+    action = selectors[0].split(':')[1]
 record = pathlib.Path(sys.argv[1]) / 'steps'
 with record.open('a') as log:
     print(action, file=log)
@@ -379,15 +384,15 @@ sys.exit(int(sys.argv[2]) if action == sys.argv[3] else 0)
             root = pathlib.Path(tmp)
             for name in ("HongshuTests", "HongshuUITests"):
                 (root / name).mkdir()
-            steps = ["build-for-testing", "unit-tests", "ui-tests"]
-            for status, fail_at in ((65, steps[0]), (66, steps[1]), (0, "")):
+            steps = ["build-for-testing", "HongshuTests", "HongshuUITests"]
+            for status, fail_at in ((65, steps[0]), (66, steps[1]), (67, steps[2]), (0, "")):
                 record = root / "steps"
                 record.write_text("")
                 result = subprocess.run([sys.executable, ROOT / "ios/tools/fixture.py",
                                          root, root / "sim", sys.executable, "-c", probe,
                                          root, str(status), fail_at], capture_output=True, text=True, timeout=30)
                 self.assertEqual(status, result.returncode, result.stderr)
-                expected = steps[:1] if fail_at == steps[0] else steps[:2] if fail_at == steps[1] else steps
+                expected = steps[:steps.index(fail_at) + 1] if fail_at else steps
                 self.assertEqual(expected, record.read_text().splitlines())
                 self.assertFalse(list(root.rglob("Loopback.json")))
 

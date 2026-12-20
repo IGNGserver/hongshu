@@ -271,24 +271,29 @@ def run_tests(project: Path, marker: Path, command: list[str]) -> int:
         try:
             # Avoid running the compiler and a cold simulator at the same time
             # on a hosted Mac. Preserve time for cleanup and diagnostic logs.
-            for action, options, limit in [
-                ("build-for-testing", [], 300),
-                ("unit-tests", ["-only-testing:HongshuTests", "-parallel-testing-enabled", "NO",
-                                  "-test-timeouts-enabled", "YES",
-                                  "-default-test-execution-time-allowance", "180"], 20 * 60),
-                ("ui-tests", ["-only-testing:HongshuUITests", "-parallel-testing-enabled", "NO",
-                               "-test-timeouts-enabled", "YES",
-                               "-default-test-execution-time-allowance", "180"], 20 * 60),
-            ]:
-                print(f"Loopback Hub listening. Starting {action} (limit {limit}s).", flush=True)
-                try:
-                    result = subprocess.run([*command, *options, action], timeout=limit)
-                except subprocess.TimeoutExpired:
-                    print(f"{action} timed out after {limit}s", file=sys.stderr, flush=True)
-                    return 124
+            print("Loopback Hub listening. Starting build-for-testing.", flush=True)
+            phase = "build-for-testing"
+            result = subprocess.run([*command, phase], timeout=300)
+            if result.returncode:
+                return result.returncode
+
+            # Use separate test sessions so the hosted test app exits before
+            # the UI runner starts. Both sessions share the same time budget.
+            deadline = time.monotonic() + 20 * 60
+            for phase in ("HongshuTests", "HongshuUITests"):
+                remaining = max(0, deadline - time.monotonic())
+                print(f"Testing {phase} ({remaining:.0f}s remaining).", flush=True)
+                result = subprocess.run([
+                    *command, f"-only-testing:{phase}", "-parallel-testing-enabled", "NO",
+                    "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "180",
+                    "test-without-building",
+                ], timeout=remaining)
                 if result.returncode:
                     return result.returncode
             return 0
+        except subprocess.TimeoutExpired:
+            print(f"Simulator phase {phase} timed out", file=sys.stderr, flush=True)
+            return 124
         finally:
             server.shutdown()
             worker.join()
