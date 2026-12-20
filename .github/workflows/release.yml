@@ -198,7 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/hongshu-ios/dist"
-          ipa="$out/Hongshu-iOS-${VERSION}.ipa"
+          ipa="$out/hongshu-ios-v${VERSION}.ipa"
           test -s "$ipa"
           (cd "$out" && shasum -a 256 -c SHA256SUMS)
       - name: Upload unsigned IPA
@@ -270,7 +270,7 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/release-apk"
-          apk="$out/Hongshu-Android-${VERSION}.apk"
+          apk="$out/hongshu-android-v${VERSION}.apk"
           mkdir -p "$out"
           test -s "$HONGSHU_BUILD_DIR/app/outputs/apk/release/app-release.apk"
           cp "$HONGSHU_BUILD_DIR/app/outputs/apk/release/app-release.apk" "$apk"
@@ -280,7 +280,7 @@ jobs:
             --cert "$(cat android/release-signing-cert.sha256)" \
             --apksigner "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
             --aapt "$ANDROID_HOME/build-tools/35.0.0/aapt"
-          (cd "$out" && sha256sum "Hongshu-Android-${VERSION}.apk" > SHA256SUMS)
+          (cd "$out" && sha256sum "hongshu-android-v${VERSION}.apk" > SHA256SUMS)
       - name: Upload signed APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -413,8 +413,8 @@ jobs:
           img_dir="$RUNNER_TEMP/artifacts/image"
           (cd "$apk_dir" && sha256sum -c SHA256SUMS)
           (cd "$ipa_dir" && sha256sum -c SHA256SUMS)
-          test -s "$apk_dir/Hongshu-Android-${VERSION}.apk"
-          test -s "$ipa_dir/Hongshu-iOS-${VERSION}.ipa"
+          test -s "$apk_dir/hongshu-android-v${VERSION}.apk"
+          test -s "$ipa_dir/hongshu-ios-v${VERSION}.ipa"
           python3 - "$img_dir/image.json" "$RELEASE_IMAGE" >> "$GITHUB_ENV" <<'PY'
           import json
           import re
@@ -431,8 +431,8 @@ jobs:
           release="$HONGSHU_BUILD_DIR/release"
           rm -rf "$release"
           mkdir -p "$release"
-          cp "$apk_dir/Hongshu-Android-${VERSION}.apk" "$release/"
-          cp "$ipa_dir/Hongshu-iOS-${VERSION}.ipa" "$release/"
+          cp "$apk_dir/hongshu-android-v${VERSION}.apk" "$release/"
+          cp "$ipa_dir/hongshu-ios-v${VERSION}.ipa" "$release/"
           test "$(find "$release" -maxdepth 1 -type f | wc -l)" -eq 2
       - name: Stage publication metadata for the website workflow
         run: |

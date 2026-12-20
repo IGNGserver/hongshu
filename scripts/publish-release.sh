@@ -8,8 +8,8 @@ package=${image##*/}
 release="$HONGSHU_BUILD_DIR/release"
 state="$RUNNER_TEMP/publish-state"
 mkdir -p "$state"
-apk_asset="Hongshu-Android-${VERSION}.apk"
-ipa_asset="Hongshu-iOS-${VERSION}.ipa"
+apk_asset="hongshu-android-v${VERSION}.apk"
+ipa_asset="hongshu-ios-v${VERSION}.ipa"
 release_notes="${RELEASE_NOTES_FILE:-docs/releases/${TAG}.md}"
 assets=("$apk_asset" "$ipa_asset")
 

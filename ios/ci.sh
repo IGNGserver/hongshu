@@ -67,7 +67,7 @@ app="$work/Payload/Hongshu.app"
 ditto "$archive/Products/Applications/Hongshu.app" "$app"
 python3 ios/tools/project.py verify "$app"
 version=$(plutil -extract HongshuVersion raw "$app/Info.plist")
-ipa="Hongshu-iOS-$version.ipa"
+ipa="hongshu-ios-v$version.ipa"
 (cd "$work" && ditto -c -k --norsrc --keepParent Payload "$ipa")
 unzip -tq "$work/$ipa"
 cp "$work/$ipa" "$out/dist/"
