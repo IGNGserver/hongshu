@@ -269,8 +269,23 @@ def run_tests(project: Path, marker: Path, command: list[str]) -> int:
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            print("Loopback Hub listening. Starting simulator tests.", flush=True)
-            return subprocess.run(command).returncode
+            # Avoid running the compiler and a cold simulator at the same time
+            # on a hosted Mac. Preserve time for cleanup and diagnostic logs.
+            for action, options, limit in [
+                ("build-for-testing", [], 300),
+                ("test-without-building", ["-parallel-testing-enabled", "NO",
+                                           "-test-timeouts-enabled", "YES",
+                                           "-default-test-execution-time-allowance", "180"], 480),
+            ]:
+                print(f"Loopback Hub listening. Starting {action}.", flush=True)
+                try:
+                    result = subprocess.run([*command, *options, action], timeout=limit)
+                except subprocess.TimeoutExpired:
+                    print(f"{action} timed out after {limit}s", file=sys.stderr, flush=True)
+                    return 124
+                if result.returncode:
+                    return result.returncode
+            return 0
         finally:
             server.shutdown()
             worker.join()

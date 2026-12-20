@@ -67,6 +67,7 @@ jobs:
       - name: Test on iPhone and iPad 27 and verify the unsigned device archive
         run: bash ios/ci.sh
         env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
           IOS_BUILD_DIR: ${{ runner.temp }}/hongshu-ios
       - name: Upload unsigned IPA and checksum for personal testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

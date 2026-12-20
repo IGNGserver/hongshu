@@ -369,17 +369,25 @@ for path in configs:
     connection.request('GET', '/healthz')
     assert json.loads(connection.getresponse().read()) == {'status': 'ok'}
     connection.close()
-sys.exit(int(sys.argv[2]))
+action = sys.argv[-1]
+record = pathlib.Path(sys.argv[1]) / 'steps'
+with record.open('a') as log:
+    print(action, file=log)
+sys.exit(int(sys.argv[2]) if action == sys.argv[3] else 0)
 """
         with tempfile.TemporaryDirectory(prefix="hongshu-ios-fixture-") as tmp:
             root = pathlib.Path(tmp)
             for name in ("HongshuTests", "HongshuUITests"):
                 (root / name).mkdir()
-            for status in (65, 0):
+            steps = ["build-for-testing", "test-without-building"]
+            for status, fail_at in ((65, steps[0]), (66, steps[1]), (0, "")):
+                record = root / "steps"
+                record.write_text("")
                 result = subprocess.run([sys.executable, ROOT / "ios/tools/fixture.py",
                                          root, root / "sim", sys.executable, "-c", probe,
-                                         root, str(status)], capture_output=True, text=True, timeout=30)
+                                         root, str(status), fail_at], capture_output=True, text=True, timeout=30)
                 self.assertEqual(status, result.returncode, result.stderr)
+                self.assertEqual(steps[:1] if fail_at == steps[0] else steps, record.read_text().splitlines())
                 self.assertFalse(list(root.rglob("Loopback.json")))
 
     def test_prepare_keeps_tests_and_ats_out_of_device_build(self):

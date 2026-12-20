@@ -43,19 +43,17 @@ trap cleanup EXIT
 trap 'echo "iOS validation failed at line $LINENO (status $?)" >&2' ERR
 python3 ios/tools/project.py prepare "$work"
 plutil -lint "$work/ios/"{App.plist,Simulator.plist,Hongshu.xcodeproj/project.pbxproj,Hongshu/PrivacyInfo.xcprivacy}
-common=(-project "$work/ios/Hongshu.xcodeproj" -scheme Hongshu -derivedDataPath "$work/DerivedData")
+common=(-project "$work/ios/Hongshu.xcodeproj" -scheme Hongshu -jobs 2 -derivedDataPath "$work/DerivedData")
 for type in "$phone" "$pad"; do
   # Do not log into or erase an existing simulator's app or Keychain.
   created=$(xcrun simctl create "Hongshu-$type-$$" "$type" "$runtime")
   [[ "$created" =~ ^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$ ]]
   simulator=$created
   echo "Testing $type on $runtime ($simulator)"
-  xcrun simctl bootstatus "$simulator" -b
+  # Let test-without-building boot this device after Swift compilation finishes.
   marker="$work/$simulator"
-  echo "Simulator booted. Preparing loopback Hub for $type"
   python3 ios/tools/fixture.py "$work/ios" "$marker" \
-    xcodebuild "${common[@]}" -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
-      -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 180 test
+    xcodebuild "${common[@]}" -configuration Debug -destination "platform=iOS Simulator,id=$simulator"
   test -s "$marker.roundtrip" || { echo "Missing authenticated WebSocket/sync/logout test"; exit 1; }
   test -s "$marker.ui" || { echo "Missing connected UI test"; exit 1; }
   cleanup_devices
