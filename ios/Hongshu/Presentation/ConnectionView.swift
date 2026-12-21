@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ConnectionView: View {
     private enum Field { case origin, name, password }
@@ -29,19 +30,23 @@ struct ConnectionView: View {
                     .accessibilityIdentifier("fixture.connect")
                 }
                 #endif
+
                 Section {
-                    Label("Read messages from your Hub", systemImage: "bubble.left.and.bubble.right")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("Messages are collected only on the source phone. This device can read them and update shared read status.")
-                        .foregroundStyle(.secondary)
+                    ConnectBrandHeader(
+                        title: "Hongshu",
+                        subtitle: "Read messages and verification codes from your Hub.",
+                        symbol: "bubble.left.and.bubble.right"
+                    )
                 }
+                .listRowBackground(Color.clear)
+
                 Section {
                     TextField("https://hub.example.com", text: $origin)
                         .textContentType(.URL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .designTextFieldStyle()
                         .focused($focus, equals: .origin)
                         .submitLabel(.next)
                         .onSubmit { focus = .name }
@@ -51,54 +56,102 @@ struct ConnectionView: View {
                             tested = false
                             failure = nil
                         }
-                    Button("Test connection", systemImage: "network") { perform(testOnly: true) }
-                        .disabled(origin.isEmpty)
-                        .accessibilityIdentifier("login.test")
+                    if let normalized {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: normalized)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                if tested {
+                                    Text("The Hub is reachable.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: tested ? "checkmark.circle.fill" : "lock.shield.fill")
+                                .foregroundStyle(.green)
+                        }
+                    }
                 } header: {
                     Text("Hub address")
                 } footer: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let normalized {
-                            Label(normalized, systemImage: tested ? "checkmark.circle" : "lock")
-                            if tested { Text("The Hub is reachable.") }
-                        } else {
-                            Text("Use a trusted HTTPS address without a path. Nearby Hubs may need local network access.")
-                        }
-                    }
+                    Text("Use a trusted HTTPS address without a path. Nearby Hubs may need local network access.")
                 }
+
                 Section {
                     TextField("Device name (optional)", text: $name)
+                        .designTextFieldStyle()
                         .focused($focus, equals: .name)
                         .submitLabel(.next)
                         .onSubmit { focus = .password }
                         .accessibilityIdentifier("login.name")
-                    SecureField("Hub password", text: $password)
-                        .textContentType(.password)
-                        .focused($focus, equals: .password)
-                        .submitLabel(.go)
-                        .onSubmit { perform() }
-                        .accessibilityIdentifier("login.password")
+                    SecretField(
+                        title: "Hub password",
+                        text: $password,
+                        submitLabel: .go,
+                        accessibilityIdentifier: "login.password",
+                        onSubmit: { perform() }
+                    )
+                    .designTextFieldStyle()
+                    .focused($focus, equals: .password)
+                    .accessibilityLabel("Hub password")
                 } footer: {
-                    Text("Your password is sent only to this Hub. The app keeps a device session in Keychain.")
+                    Text("Your password is sent only to this Hub. Your device session is stored securely on this device.")
                 }
-                Section {
-                    if running {
-                        ProgressView("Connecting…")
-                    } else {
-                        Button("Sign in") { perform() }
-                            .disabled(origin.isEmpty || password.isEmpty)
-                            .accessibilityIdentifier("login.submit")
-                    }
-                    if let message = failure ?? store.failure {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.primary)
+
+                if let message = failure ?? store.failure {
+                    Section {
+                        DesignStatusBanner(message: message, tone: .error)
                             .accessibilityIdentifier("login.status")
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            Link("Open System Settings", destination: url)
+                        }
                     }
                 }
+
+                Section {
+                    VStack(spacing: 10) {
+                        Button {
+                            perform()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if running { ProgressView() }
+                                Text(running ? "Connecting…" : "Sign in")
+                                    .fontWeight(.semibold)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.large)
+                        .designPrimaryAction()
+                        .disabled(running || origin.isEmpty || password.isEmpty)
+                        .accessibilityIdentifier("login.submit")
+
+                        DesignGlassGroup {
+                            Button {
+                                perform(testOnly: true)
+                            } label: {
+                                Label("Test connection", systemImage: "network")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .controlSize(.regular)
+                            .designSecondaryAction()
+                            .disabled(running || origin.isEmpty)
+                            .accessibilityIdentifier("login.test")
+                        }
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                .listRowBackground(Color.clear)
             }
+            .designFormContainer()
             .disabled(running)
             .navigationTitle("Hongshu")
+            .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
+            .designHaptic(.success, trigger: tested)
+            .designHaptic(.error, trigger: failure)
         }
     }
 
@@ -107,6 +160,7 @@ struct ConnectionView: View {
         focus = nil
         failure = nil
         running = true
+        let secret = password
         Task {
             defer { running = false }
             do {
@@ -114,9 +168,8 @@ struct ConnectionView: View {
                     try await store.testConnection(origin: origin)
                     tested = true
                 } else {
-                    let secret = password
-                    password = ""
                     try await store.login(origin: origin, name: name, password: secret)
+                    password = ""
                 }
             } catch {
                 failure = error.localizedDescription
