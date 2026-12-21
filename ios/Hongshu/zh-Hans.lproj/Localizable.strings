@@ -181,3 +181,25 @@
 "Open an external link?" = "打开外部链接？";
 "Open %@" = "打开 %@";
 "The destination %@ will receive the full link, which may contain personal information." = "目标站点 %@ 会收到完整链接，其中可能包含个人信息。";
+
+"Read messages and verification codes from your Hub." = "从你的中枢安全阅读消息与验证码。";
+"Your password is sent only to this Hub. Your device session is stored securely on this device." = "密码仅发送给此中枢，登录会话将安全保存在本机。";
+"Accent" = "强调色";
+"Blue" = "蓝色";
+"Green" = "绿色";
+"Purple" = "紫色";
+"Teal" = "青色";
+"Orange" = "橙色";
+"Rose" = "玫瑰红";
+"Motion" = "动态效果";
+"Reduced" = "减弱";
+"Full" = "完整";
+"Haptics" = "触觉反馈";
+"Off" = "关闭";
+"Standard" = "标准";
+"Enhanced" = "增强";
+"Show password" = "显示密码";
+"Hide password" = "隐藏密码";
+"Diagnostics" = "诊断信息";
+"Installation" = "安装信息";
+"Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating." = "使用个人证书签名时，请在到期前续签，更新时保持相同的签名团队与应用标识。";
