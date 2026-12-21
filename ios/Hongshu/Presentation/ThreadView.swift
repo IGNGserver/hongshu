@@ -7,7 +7,6 @@ struct ThreadView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsWindows
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var thread: ThreadState
     @State private var retry = 0
     @State private var readTarget: Message?
@@ -83,15 +82,7 @@ struct ThreadView: View {
         .refreshable { await reload() }
         .sheet(
             isPresented: Binding(
-                get: { sizeClass != .regular && thread.inspectID != nil },
-                set: { if !$0 { thread.inspectID = nil } }
-            )
-        ) {
-            inspectorContent
-        }
-        .inspector(
-            isPresented: Binding(
-                get: { sizeClass == .regular && thread.inspectID != nil },
+                get: { thread.inspectID != nil },
                 set: { if !$0 { thread.inspectID = nil } }
             )
         ) {
