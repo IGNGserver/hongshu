@@ -171,6 +171,7 @@ struct CodeControls: View {
                 .disabled(copying || phase != .active)
                 .accessibilityLabel("Copy code")
                 .accessibilityIdentifier(copied ? "code.copied" : "code.copy")
+                .designHaptic(.success, trigger: copied)
             }
             validity
                 .font(.footnote)

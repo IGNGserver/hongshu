@@ -204,24 +204,12 @@ struct BrowserView: View {
         }
     }
 
-    @ViewBuilder private var resultPicker: some View {
-        let picker = Picker("Search results", selection: $browser.scope.result) {
+    private var resultPicker: some View {
+        Picker("Search results", selection: $browser.scope.result) {
             Text("Conversations").tag(ResultKind.conversations)
             Text("Messages").tag(ResultKind.messages)
         }
-        if typeSize.isAccessibilitySize {
-            picker.pickerStyle(.menu)
-        } else {
-            #if compiler(>=6.4)
-            if #available(iOS 27, *) {
-                picker.pickerStyle(.tabs)
-            } else {
-                picker.pickerStyle(.segmented)
-            }
-            #else
-            picker.pickerStyle(.segmented)
-            #endif
-        }
+        .designChoicePicker(accessibilitySize: typeSize.isAccessibilitySize)
     }
 
     @ViewBuilder private var status: some View {
@@ -241,7 +229,7 @@ struct BrowserView: View {
         }
         if let error = rows.error {
             VStack(alignment: .leading, spacing: 8) {
-                Label(error, systemImage: "exclamationmark.triangle")
+                DesignStatusBanner(message: error, tone: .error)
                 if !rows.items.isEmpty { Text("Showing previous results.").font(.footnote) }
                 Button("Try again") { retry += 1 }
             }
