@@ -27,14 +27,22 @@ struct SettingsView: View {
                         Text("Light").tag(ReaderAppearance.light)
                         Text("Dark").tag(ReaderAppearance.dark)
                     }
+                    DesignExperienceControls()
                 }
                 privacy
                 Section("About") {
                     LabeledContent("App version", value: Bundle.main.object(forInfoDictionaryKey: "HongshuVersion") as? String ?? "–")
                     LabeledContent("Hub version", value: store.me?.version ?? "–")
-                    Text("Renew free Personal Team signing before expiry. Keep the same team and bundle identifier.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    NavigationLink("Diagnostics") {
+                        Form {
+                            Section("Installation") {
+                                Text("Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .navigationTitle("Diagnostics")
+                    }
                 }
                 Section {
                     Button("Sign out", role: .destructive) { signingOut = true }
@@ -107,7 +115,7 @@ struct SettingsView: View {
                 Label("Pending read updates · \(store.pendingReads)", systemImage: "clock")
             }
             if let message = store.failure {
-                Label(message, systemImage: "exclamationmark.triangle")
+                DesignStatusBanner(message: message, tone: .error)
             }
             Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
                 run { await store.refresh() }
@@ -179,7 +187,7 @@ private struct NotificationSettings: View {
                 Text("For urgent codes, open Hongshu and sync. This installation has no native remote push service.")
             }
             if let message = failure {
-                Label(message, systemImage: "exclamationmark.triangle")
+                DesignStatusBanner(message: message, tone: .error)
             }
             if store.reminderMode == .local || store.notificationDenied {
                 local

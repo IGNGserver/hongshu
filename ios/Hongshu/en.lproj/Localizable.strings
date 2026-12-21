@@ -181,3 +181,25 @@
 "Open an external link?" = "Open an external link?";
 "Open %@" = "Open %@";
 "The destination %@ will receive the full link, which may contain personal information." = "The destination %@ will receive the full link, which may contain personal information.";
+
+"Read messages and verification codes from your Hub." = "Read messages and verification codes from your Hub.";
+"Your password is sent only to this Hub. Your device session is stored securely on this device." = "Your password is sent only to this Hub. Your device session is stored securely on this device.";
+"Accent" = "Accent";
+"Blue" = "Blue";
+"Green" = "Green";
+"Purple" = "Purple";
+"Teal" = "Teal";
+"Orange" = "Orange";
+"Rose" = "Rose";
+"Motion" = "Motion";
+"Reduced" = "Reduced";
+"Full" = "Full";
+"Haptics" = "Haptics";
+"Off" = "Off";
+"Standard" = "Standard";
+"Enhanced" = "Enhanced";
+"Show password" = "Show password";
+"Hide password" = "Hide password";
+"Diagnostics" = "Diagnostics";
+"Installation" = "Installation";
+"Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating." = "Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating.";

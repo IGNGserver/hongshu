@@ -86,14 +86,7 @@ struct ThreadView: View {
                 set: { if !$0 { thread.inspectID = nil } }
             )
         ) {
-            if let id = thread.inspectID,
-                let item = rows.items.first(where: { $0.id == id })
-                    ?? thread.focusedMessage.flatMap({ $0.id == id ? $0 : nil })
-            {
-                MessageInspector(item: item)
-            } else {
-                ContentUnavailableView("Message unavailable", systemImage: "envelope")
-            }
+            inspectorContent
         }
         .confirmationDialog(
             "Update read status on every device?",
@@ -117,6 +110,17 @@ struct ThreadView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: readError ?? "")
+        }
+    }
+
+    @ViewBuilder private var inspectorContent: some View {
+        if let id = thread.inspectID,
+            let item = rows.items.first(where: { $0.id == id })
+                ?? thread.focusedMessage.flatMap({ $0.id == id ? $0 : nil })
+        {
+            MessageInspector(item: item)
+        } else {
+            ContentUnavailableView("Message unavailable", systemImage: "envelope")
         }
     }
 
@@ -158,8 +162,8 @@ struct ThreadView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
-        .padding(.vertical, 6)
-        .background(Color(.systemBackground))
+        .padding(.vertical, 8)
+        .background(.bar)
     }
 
     private var reader: some View {
@@ -203,7 +207,8 @@ struct ThreadView: View {
                     store.dismissSuggestion()
                 }
                 .padding(.horizontal)
-                .background(Color(.systemBackground))
+                .padding(.vertical, 6)
+                .background(.bar)
             } else if thread.newMessages {
                 Button("New message", systemImage: "arrow.down") {
                     withAnimation(reduceMotion ? nil : .default) {
@@ -211,7 +216,8 @@ struct ThreadView: View {
                         thread.newMessages = false
                     }
                 }
-                .buttonStyle(.bordered)
+                .designSecondaryAction()
+                .padding(.bottom, 6)
             }
         }
     }
@@ -320,6 +326,7 @@ private struct MessageBubble: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 14)
         .padding(.top, 12)
+        .padding(.bottom, 10)
         .accessibilityElement(children: .contain)
         .background(
             Color(uiColor: item.sent ? .systemGray5 : .secondarySystemBackground),
