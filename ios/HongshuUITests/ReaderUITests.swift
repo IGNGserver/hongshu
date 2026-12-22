@@ -50,6 +50,16 @@ final class ReaderUITests: XCTestCase {
         XCTAssertTrue(normal.isHittable)
         XCTAssertFalse(app.buttons["thread.actions"].exists)
 
+        let filter = app.buttons["filters.open"].firstMatch
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.tap()
+        let sender = app.textFields["filters.sender"]
+        XCTAssertTrue(sender.waitForExistence(timeout: 5))
+        sender.tap()
+        let cancel = app.buttons["filters.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(normal.waitForExistence(timeout: 5))
         normal.tap()
         XCTAssertTrue(app.buttons["thread.actions"].waitForExistence(timeout: 10))
         let details = app.buttons.matching(identifier: "message.info")

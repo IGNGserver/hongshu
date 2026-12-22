@@ -150,6 +150,17 @@ final class ThreadState {
     var scope: SearchScope { SearchScope(query: filter.thread(for: sender), result: .messages) }
     var anchor: Int64?
     var newMessages = false
+    private(set) var insertedAtBottom: Int64?
+
+    var canJump: Bool {
+        guard focusedMessage == nil, let latest = rows.items.first else { return false }
+        return newMessages || (anchor != nil && anchor != latest.id)
+    }
+
+    func jumpToLatest() {
+        anchor = rows.items.first?.id
+        newMessages = false
+    }
     var focusedMessage: Message?
     var lookupFailed = false
     var inspectID: Int64?
@@ -185,10 +196,12 @@ final class ThreadState {
     func reload(from store: any ReaderPageSource) async {
         let expected = scope
         let firstLoad = rows.displayed != expected
-        let last = rows.items.first?.id
-        let wasAtBottom = anchor == nil || anchor == last
-        await rows.load(expected, from: store)
-        guard !Task.isCancelled, scope == expected, rows.displayed == expected else { return }
+        let last = rows.items.first
+        let wasCached = rows.cached
+        let reading = anchor == last?.id ? nil : anchor
+        await rows.load(expected, from: store, preserving: reading)
+        guard !Task.isCancelled, scope == expected, rows.displayed == expected, rows.error == nil else { return }
+        insertedAtBottom = nil
         if let focusID, !rows.items.contains(where: { $0.id == focusID }) {
             // A hit on an old search page can be far behind the current tail.
             // Never pretend that the intervening context was already fetched.
@@ -202,11 +215,21 @@ final class ThreadState {
             focusedMessage = nil
             lookupFailed = false
         }
+        let latest = rows.items.first
+        let arrived: Bool
+        if let latest, let last, !firstLoad, !wasCached, !rows.cached, !latest.historical {
+            arrived = (latest.timestamp, latest.id) > (last.timestamp, last.id)
+        } else {
+            arrived = false
+        }
+        // Recheck the live anchor after the request. The reader may have scrolled during I/O.
         if firstLoad, let focusID, rows.items.contains(where: { $0.id == focusID }) {
             anchor = focusID
-        } else if firstLoad || wasAtBottom {
-            anchor = rows.items.first?.id
-        } else if let id = rows.items.first?.id, id > (last ?? 0) {
+            newMessages = false
+        } else if firstLoad || last == nil || anchor == last?.id {
+            jumpToLatest()
+            if arrived && focusedMessage == nil { insertedAtBottom = latest?.id }
+        } else if arrived {
             newMessages = true
         }
     }

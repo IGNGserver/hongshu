@@ -109,7 +109,8 @@ final class PagedReader {
         scanned = 0
     }
 
-    func load(_ scope: SearchScope, from store: any ReaderPageSource, append: Bool = false) async {
+    func load(_ scope: SearchScope, from store: any ReaderPageSource, append: Bool = false,
+              preserving anchor: Int64? = nil) async {
         let request = scope.effective
         if append, loading || !more || displayed != request { return }
 
@@ -149,7 +150,14 @@ final class PagedReader {
                     scanned = 0
                     continue
                 }
-                if !candidate.more || (request.local == nil && candidate.scanned >= target) { break }
+                // A new tail can shift the oldest visible record onto the following page.
+                // Fetch at most one extra page if the anchor was displaced.
+                if !candidate.more { break }
+                if request.local == nil && candidate.scanned >= target {
+                    if let anchor, !append, request.result == .messages, candidate.scanned == target,
+                       !candidate.items.contains(where: { $0.id == anchor }) { continue }
+                    break
+                }
             } while true
             guard token == generation else { return }
             window = candidate
