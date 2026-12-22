@@ -57,16 +57,17 @@ struct SourceList: View {
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                         } icon: {
-                            Image(systemName: "iphone.gen3")
+                            Image(systemName: "rectangle.portrait")
                         }
                     }
                     .buttonStyle(.plain)
                     .tag(device.id)
+                    .accessibilityAddTraits(scene.selectedSource == device.id ? .isSelected : [])
                     .accessibilityIdentifier("source.open")
                 }
                 if store.sourceDevices.isEmpty {
                     ContentUnavailableView(
-                        "No source phones", systemImage: "iphone.slash",
+                        "No source phones", systemImage: "antenna.radiowaves.left.and.right.slash",
                         description: Text("Connect an Android phone to this Hub to collect messages.")
                     )
                 }

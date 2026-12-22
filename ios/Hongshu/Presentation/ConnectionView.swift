@@ -12,6 +12,9 @@ struct ConnectionView: View {
     @State private var tested = false
     @State private var failure: String?
 
+    @State private var testSuccess = 0
+    @State private var requestFailure = 0
+
     private var normalized: String? { try? HubOrigin(origin).value }
 
     var body: some View {
@@ -147,11 +150,10 @@ struct ConnectionView: View {
             }
             .designFormContainer()
             .disabled(running)
-            .navigationTitle("Hongshu")
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
-            .designHaptic(.success, trigger: tested)
-            .designHaptic(.error, trigger: failure)
+            .designHaptic(.success, trigger: testSuccess)
+            .designHaptic(.error, trigger: requestFailure)
         }
     }
 
@@ -167,12 +169,14 @@ struct ConnectionView: View {
                 if testOnly {
                     try await store.testConnection(origin: origin)
                     tested = true
+                    testSuccess += 1
                 } else {
                     try await store.login(origin: origin, name: name, password: secret)
                     password = ""
                 }
             } catch {
                 failure = error.localizedDescription
+                requestFailure += 1
             }
         }
     }

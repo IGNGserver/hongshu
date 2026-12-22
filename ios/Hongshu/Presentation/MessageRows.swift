@@ -52,6 +52,7 @@ struct ResultRow: View {
             .accessibilityLabel(Text(verbatim: spokenLabel))
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityHint("Open conversation")
+            .accessibilitySortPriority(1)
             .accessibilityIdentifier("result.open")
             if item.containsCode {
                 CodeControls(item: item)
@@ -132,6 +133,7 @@ struct CodeControls: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(copying || phase != .active)
+                .accessibilityValue(copied ? Text("Copied") : Text(""))
                 .accessibilityLabel("Copy code")
                 .accessibilityIdentifier(copied ? "code.copied" : "code.copy")
                 .designHaptic(.success, trigger: copySuccess)

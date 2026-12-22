@@ -115,6 +115,32 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(thread.anchor, 81)
     }
 
+    @MainActor
+    func testWindowBoundariesAndMotionPolicy() {
+        for (accessibility, two, three) in [(false, 680, 910), (true, 920, 1200)] {
+            func layout(_ width: Int, compact: Bool = false) -> ReaderLayout {
+                ReaderLayout.resolve(width: CGFloat(width), compact: compact, accessibility: accessibility)
+            }
+            XCTAssertEqual(layout(two - 1), .compact)
+            XCTAssertEqual(layout(two), .double)
+            XCTAssertEqual(layout(three - 1), .double)
+            XCTAssertEqual(layout(three), .triple)
+            XCTAssertEqual(layout(three, compact: true), .compact)
+        }
+        for mode in DesignMotion.allCases {
+            XCTAssertTrue(mode.disablesAnimations(systemReduced: true))
+            XCTAssertEqual(mode.disablesAnimations(systemReduced: false), mode == .reduced)
+        }
+        let scene = ReaderScene(id: UUID())
+        XCTAssertFalse(scene.hasDetail)
+        scene.destination = .sources
+        scene.selectedSource = "A"
+        XCTAssertTrue(scene.hasDetail)
+        XCTAssertNil(scene.visiblePeer)
+        scene.destination = .conversations
+        XCTAssertFalse(scene.hasDetail)
+    }
+
     func testLayoutTracksWindowAndReadableWidth() {
         XCTAssertEqual(ReaderLayout.resolve(width: 1200, compact: true, accessibility: false), .compact)
         XCTAssertEqual(ReaderLayout.resolve(width: 600, compact: false, accessibility: false), .compact)

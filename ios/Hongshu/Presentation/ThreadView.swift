@@ -6,6 +6,8 @@ struct ThreadView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsWindows
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Bindable var thread: ThreadState
     @State private var retry = 0
     @State private var readTarget: Message?
@@ -169,7 +171,7 @@ struct ThreadView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
         .padding(.vertical, 8)
-        .background(.bar)
+        .readerBarBackground(reduceTransparency: reduceTransparency)
     }
 
     private var reader: some View {
@@ -194,8 +196,12 @@ struct ThreadView: View {
             LazyVStack(spacing: 0) {
                 ForEach(rows.items.reversed()) { item in
                     bubble(item, group: rows.grouping[item.id] ?? .isolated)
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)),
+                                                removal: .identity))
                 }
             }
+            .animation(reduceMotion || thread.insertedAtBottom == nil ? nil
+                        : .spring(response: 0.30, dampingFraction: 0.88), value: thread.insertedAtBottom)
             .scrollTargetLayout()
             .padding(.horizontal)
             .padding(.bottom)

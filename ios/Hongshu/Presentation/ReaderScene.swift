@@ -16,7 +16,7 @@ enum ReaderDestination: String, CaseIterable {
         switch self {
         case .conversations: "bubble.left.and.bubble.right"
         case .codes: "number.square"
-        case .sources: "iphone.gen3"
+        case .sources: "rectangle.portrait"
         }
     }
 }
@@ -319,6 +319,10 @@ final class ReaderScene {
     var now: Int64 = 0
 
     init(id: UUID) { self.id = id }
+
+    var hasDetail: Bool {
+        destination == .sources ? selectedSource != nil : visiblePeer != nil
+    }
 
     var visiblePeer: String? {
         switch destination {

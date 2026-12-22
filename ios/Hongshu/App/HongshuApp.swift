@@ -26,7 +26,6 @@ private struct ReaderWindow: View {
     @Environment(ReaderStore.self) private var store
     @Environment(Updater.self) private var updater
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sceneID = UUID()
     let initialRoute: UUID?
 
@@ -40,7 +39,7 @@ private struct ReaderWindow: View {
                     if let failure = store.failure { Text(verbatim: failure) }
                 } actions: {
                     Button(coreText("unlock")) { Task { await store.unlock() } }
-                        .buttonStyle(.borderedProminent)
+                        .designPrimaryAction()
                         .frame(minHeight: 44)
                 }
             } else if !store.ready, let failure = store.failure, store.session != nil {
@@ -50,14 +49,14 @@ private struct ReaderWindow: View {
                     Text(verbatim: failure)
                 } actions: {
                     Button(coreText("retry")) { Task { await store.refresh() } }
-                        .buttonStyle(.borderedProminent)
+                        .designPrimaryAction()
                 }
             } else if store.ready {
                 ReaderView(sceneID: sceneID, initialRoute: initialRoute)
                     .id(store.identity)
                     .privacySensitive()
             } else {
-                ProgressView()
+                ProgressView("Opening Hongshu…")
             }
         }
         .opacity(phase == .active ? 1 : 0)
@@ -65,7 +64,6 @@ private struct ReaderWindow: View {
         .background(WindowShield())
         .preferredColorScheme(store.appearance == .system ? nil : store.appearance == .dark ? .dark : .light)
         .designEnvironment()
-        .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onChange(of: phase, initial: true) { _, value in
             if value == .active {
                 Task { @MainActor in

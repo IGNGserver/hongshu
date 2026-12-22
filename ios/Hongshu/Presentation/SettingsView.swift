@@ -22,6 +22,8 @@ struct SettingsView: View {
                         Label("Reminders", systemImage: "bell")
                     }
                     .accessibilityIdentifier("settings.reminders")
+                }
+                Section("Display and feedback") {
                     Picker("Appearance", selection: $store.appearance) {
                         Text("System").tag(ReaderAppearance.system)
                         Text("Light").tag(ReaderAppearance.light)
@@ -30,6 +32,10 @@ struct SettingsView: View {
                     DesignExperienceControls()
                 }
                 privacy
+                Section("Local storage") {
+                    LabeledContent("Cached messages", value: store.cacheCount.formatted())
+                    Button("Clear cache", role: .destructive) { clearing = true }
+                }
                 Section("Updates") {
                     UpdateCard()
                 }
@@ -38,6 +44,12 @@ struct SettingsView: View {
                     LabeledContent("Hub version", value: store.me?.version ?? "–")
                     NavigationLink("Diagnostics") {
                         Form {
+                            Section("Connection") {
+                                LabeledContent("Address", value: store.origin)
+                                if let me = store.me {
+                                    LabeledContent("This device", value: me.device.name)
+                                }
+                            }
                             Section("Installation") {
                                 Text("Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating.")
                                     .font(.footnote)
@@ -88,10 +100,15 @@ struct SettingsView: View {
 
     private var connection: some View {
         Section("Connection") {
+            if !store.online {
+                Label("Offline", systemImage: "wifi.slash")
+            } else if store.connected {
+                Label("Live updates connected", systemImage: "bolt.horizontal.circle")
+            } else {
+                Label("Reconnecting", systemImage: "arrow.clockwise")
+            }
             if let me = store.me {
                 LabeledContent("Hub", value: me.title)
-                LabeledContent("Address", value: store.origin)
-                LabeledContent("This device", value: me.device.name)
                 if store.syncCursor < me.cursor {
                     ProgressView(
                         "Catching up",
@@ -99,13 +116,6 @@ struct SettingsView: View {
                         total: Double(me.cursor)
                     )
                 }
-            }
-            if !store.online {
-                Label("Offline", systemImage: "wifi.slash")
-            } else if store.connected {
-                Label("Live updates connected", systemImage: "bolt.horizontal.circle")
-            } else {
-                Label("Reconnecting", systemImage: "arrow.clockwise")
             }
             LabeledContent("Last sync") {
                 if let date = store.lastSync {
@@ -144,10 +154,8 @@ struct SettingsView: View {
                 LabeledContent("Local contact", value: contact.name.isEmpty ? contact.phone : contact.name)
                 Button("Forget selected contact") { scene.inbox.clearContact() }
             }
-            LabeledContent("Cached messages", value: store.cacheCount.formatted())
-            Button("Clear cache", role: .destructive) { clearing = true }
         } header: {
-            Text("Privacy and storage")
+            Text("Privacy")
         } footer: {
             Text("Previews hide recognized codes. In Conversations, pick a contact number to match in this window.")
         }

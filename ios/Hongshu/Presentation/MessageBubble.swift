@@ -122,6 +122,7 @@ struct MessageBubble: View {
             min(520, (width - (large ? 0 : 44)) * (large ? 0.92 : 0.76))
         }
         .accessibilityElement(children: .contain)
+        .accessibilitySortPriority(1)
         .accessibilityLabel(Text(verbatim: "\(item.directionLabel), \(item.receivedDate.formatted()), \(store.sourceLabel(item))"))
         .accessibilityAction(named: Text("Message details")) { inspect() }
     }

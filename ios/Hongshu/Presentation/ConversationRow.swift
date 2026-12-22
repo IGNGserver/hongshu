@@ -19,13 +19,19 @@ enum ConversationTimestamp {
 
 struct UnreadDot: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     let visible: Bool
 
     var body: some View {
         Circle()
             .fill(HongshuTheme(scheme: scheme).unread)
             .frame(width: 10, height: 10)
+            .overlay {
+                if contrast == .increased { Circle().strokeBorder(Color.primary, lineWidth: 1) }
+            }
             .opacity(visible ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: visible)
             .frame(width: 14)
             .accessibilityHidden(true)
     }
@@ -61,9 +67,9 @@ struct ConversationRow: View {
                     TimelineView(.everyMinute) { clock in
                         Text(verbatim: ConversationTimestamp.label(date, now: clock.date))
                     }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .layoutPriority(1)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
                     if showChevron && !large {
                         Image(systemName: "chevron.forward")
                             .font(.caption.weight(.semibold))
