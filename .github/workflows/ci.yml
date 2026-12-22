@@ -54,10 +54,10 @@ jobs:
           fi
           python3 scripts/ci-scope.py --mode "$mode" --base "$base" --head "$head" >> "$GITHUB_OUTPUT"
 
-  ios:
-    name: ios
+  ios_official:
+    name: ios (official)
     needs: scope
-    if: needs.scope.outputs.ios == 'true'
+    if: needs.scope.outputs.ios == 'true' && vars.FORCE_SELF_HOSTED_IOS != 'true'
     runs-on: xcode-27
     # Two sequential devices (5m build + 20m cold start and tests each), then archive.
     timeout-minutes: 60
@@ -78,6 +78,60 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: error
+
+  ios_self_hosted:
+    name: ios (self-hosted macos26-dev fallback)
+    needs: [scope, ios_official]
+    if: ${{ always() && !cancelled() && needs.scope.outputs.ios == 'true' && (vars.FORCE_SELF_HOSTED_IOS == 'true' || (needs.ios_official.result != 'success' && needs.ios_official.result != 'skipped')) }}
+    runs-on: [self-hosted, macOS, X64, ios27-sdk]
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode-26.6-iOS27.app/Contents/Developer
+      TOOLCHAINS: org.swift.644202612011a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify patched Xcode and iOS 27 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR" || { echo "Patched Xcode with iOS 27 SDK required"; exit 1; }
+          xcodebuild -version
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iphoneos SDK: ${sdk_version}"
+          [[ "$sdk_version" == 27.* ]] || { echo "Expected iOS 27.x SDK, got ${sdk_version}"; exit 1; }
+      - name: Test on iPhone and iPad and verify the unsigned device archive
+        run: bash ios/ci.sh
+        env:
+          IOS_BUILD_DIR: ${{ runner.temp }}/hongshu-ios
+      - name: Upload unsigned IPA and checksum for personal testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hongshu-ios-unsigned
+          path: ${{ runner.temp }}/hongshu-ios/dist/
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  ios:
+    name: ios
+    needs: [scope, ios_official, ios_self_hosted]
+    if: always() && needs.scope.outputs.ios == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require official or self-hosted iOS job to succeed
+        env:
+          OFFICIAL: ${{ needs.ios_official.result }}
+          SELF_HOSTED: ${{ needs.ios_self_hosted.result }}
+        run: |
+          if [[ "$OFFICIAL" == "success" || "$SELF_HOSTED" == "success" ]]; then
+            echo "iOS check passed (official=$OFFICIAL, self_hosted=$SELF_HOSTED)"
+            exit 0
+          fi
+          echo "iOS check failed (official=$OFFICIAL, self_hosted=$SELF_HOSTED)" >&2
+          exit 1
 
   verify:
     name: verify
