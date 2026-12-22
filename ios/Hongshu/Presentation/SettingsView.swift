@@ -30,6 +30,9 @@ struct SettingsView: View {
                     DesignExperienceControls()
                 }
                 privacy
+                Section("Updates") {
+                    UpdateCard()
+                }
                 Section("About") {
                     LabeledContent("App version", value: Bundle.main.object(forInfoDictionaryKey: "HongshuVersion") as? String ?? "–")
                     LabeledContent("Hub version", value: store.me?.version ?? "–")

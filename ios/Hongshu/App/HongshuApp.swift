@@ -6,21 +6,25 @@ import UserNotifications
 @main
 struct HongshuApp: App {
     @UIApplicationDelegateAdaptor(HubAppDelegate.self) private var delegate
+    @State private var updater = Updater()
 
     var body: some Scene {
         WindowGroup {
             ReaderWindow(initialRoute: nil)
                 .environment(delegate.store)
+                .environment(updater)
         }
         WindowGroup(for: UUID.self) { $route in
             ReaderWindow(initialRoute: route)
                 .environment(delegate.store)
+                .environment(updater)
         }
     }
 }
 
 private struct ReaderWindow: View {
     @Environment(ReaderStore.self) private var store
+    @Environment(Updater.self) private var updater
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sceneID = UUID()
@@ -67,6 +71,7 @@ private struct ReaderWindow: View {
                 Task { @MainActor in
                     guard phase == .active else { return }
                     await store.becameActive(sceneID)
+                    await updater.check(manual: false)
                 }
             } else {
                 store.resignActive(sceneID, background: value == .background)

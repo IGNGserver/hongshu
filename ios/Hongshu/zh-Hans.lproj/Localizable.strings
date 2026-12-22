@@ -203,3 +203,17 @@
 "Diagnostics" = "诊断信息";
 "Installation" = "安装信息";
 "Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating." = "使用个人证书签名时，请在到期前续签，更新时保持相同的签名团队与应用标识。";
+"Updates" = "更新";
+"Channel" = "通道";
+"Stable" = "稳定版";
+"Preview" = "预览版";
+"Not checked" = "未检查";
+"Check" = "检查更新";
+"Up to date" = "已是最新版本";
+"Update available" = "有可用更新";
+"Retry later" = "请稍后重试";
+"Download" = "下载";
+"Download verified" = "下载已校验";
+"Share IPA" = "分享 IPA";
+"Invalid update response" = "更新响应无效";
+"Update server returned HTTP %lld" = "更新服务器返回 HTTP %lld";

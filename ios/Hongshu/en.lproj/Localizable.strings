@@ -203,3 +203,17 @@
 "Diagnostics" = "Diagnostics";
 "Installation" = "Installation";
 "Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating." = "Renew personal-certificate signing before expiry and keep the same signing team and app identifier when updating.";
+"Updates" = "Updates";
+"Channel" = "Channel";
+"Stable" = "Stable";
+"Preview" = "Preview";
+"Not checked" = "Not checked";
+"Check" = "Check";
+"Up to date" = "Up to date";
+"Update available" = "Update available";
+"Retry later" = "Retry later";
+"Download" = "Download";
+"Download verified" = "Download verified";
+"Share IPA" = "Share IPA";
+"Invalid update response" = "Invalid update response";
+"Update server returned HTTP %lld" = "Update server returned HTTP %lld";
