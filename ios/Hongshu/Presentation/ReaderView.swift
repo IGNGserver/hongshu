@@ -148,8 +148,8 @@ private struct Workspace: View {
         } content: {
             Group {
                 switch scene.destination {
-                case .conversations: BrowserView(browser: scene.inbox)
-                case .codes: BrowserView(browser: scene.codes)
+                case .conversations: BrowserView(browser: scene.inbox, compact: false)
+                case .codes: BrowserView(browser: scene.codes, compact: false)
                 case .sources: SourceList()
                 }
             }

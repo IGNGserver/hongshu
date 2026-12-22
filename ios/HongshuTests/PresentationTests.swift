@@ -63,6 +63,25 @@ private final class PageFixture: ReaderPageSource {
 }
 
 final class PresentationTests: XCTestCase {
+    @MainActor
+    func testListPresentationAndStaleResults() async {
+        XCTAssertEqual(SenderAvatar.monogram(" 鸿枢"), "鸿")
+        XCTAssertNil(SenderAvatar.monogram("123"))
+        let now = Date()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)!
+        XCTAssertEqual(ConversationTimestamp.label(yesterday, now: now), String(localized: "Yesterday"))
+        let browser = BrowserState(.conversations)
+        let store = PageFixture()
+        let item = sample(10)
+        store.results = [.success(page([item]))]
+        await browser.rows.load(browser.scope, from: store)
+        XCTAssertTrue(browser.canOpen(item))
+        browser.scope.query.q = "new"
+        browser.select(item)
+        XCTAssertNil(browser.thread)
+        XCTAssertFalse(browser.canOpen(item))
+    }
+
     func testLayoutTracksWindowAndReadableWidth() {
         XCTAssertEqual(ReaderLayout.resolve(width: 1200, compact: true, accessibility: false), .compact)
         XCTAssertEqual(ReaderLayout.resolve(width: 600, compact: false, accessibility: false), .compact)

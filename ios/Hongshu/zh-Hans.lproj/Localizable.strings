@@ -218,3 +218,6 @@
 "Invalid update response" = "更新响应无效";
 "Update server returned HTTP %lld" = "更新服务器返回 HTTP %lld";
 "Hongshu default" = "鸿枢默认";
+"View source" = "查看来源";
+"More actions" = "更多操作";
+"Yesterday" = "昨天";

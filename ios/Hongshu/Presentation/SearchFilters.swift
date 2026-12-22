@@ -105,6 +105,7 @@ struct SearchFilters: View {
             }
             .navigationTitle("Filter messages")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)

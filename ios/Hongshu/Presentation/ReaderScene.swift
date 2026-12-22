@@ -254,8 +254,12 @@ final class BrowserState {
         anchor = nil
     }
 
+    func canOpen(_ item: Message) -> Bool {
+        rows.displayed == scope.effective && rows.items.contains { $0.id == item.id }
+    }
+
     func select(_ item: Message) {
-        guard let displayed = rows.displayed else { return }
+        guard canOpen(item), let displayed = rows.displayed else { return }
         anchor = item.id
         highlightedID = item.id
         thread = ThreadState(
