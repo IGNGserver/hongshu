@@ -56,6 +56,8 @@ final class ReaderUITests: XCTestCase {
         XCTAssertTrue(details.firstMatch.waitForExistence(timeout: 10))
         // One sender spans Home and Work. Both lines are in the same thread.
         XCTAssertEqual(details.count, 3)
+        XCTAssertTrue(app.buttons["thread.header"].exists)
+        XCTAssertGreaterThanOrEqual(details.firstMatch.frame.height, 44)
         details.firstMatch.tap()
         let done = app.buttons["details.close"]
         XCTAssertTrue(done.waitForExistence(timeout: 8))
