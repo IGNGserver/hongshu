@@ -114,6 +114,9 @@ struct BrowserView: View {
                 browser.thread = nil
             }
         }
+        .onChange(of: selectedID, initial: true) { _, id in
+            if !compact { browser.highlightedID = id }
+        }
         .onChange(of: browser.scope) {
             browser.anchor = nil
             browser.highlightedID = nil
@@ -155,7 +158,7 @@ struct BrowserView: View {
                         item: item,
                         asMessage: rows.displayed?.result == .messages,
                         filtered: rows.displayed?.filtered == true,
-                        selected: item.id == selectedID,
+                        selected: !compact && item.id == selectedID,
                         showChevron: compact,
                         open: { browser.select(item) }
                     )
@@ -186,6 +189,7 @@ struct BrowserView: View {
                 return .handled
             }
             .onAppear {
+                if compact && browser.thread == nil { browser.highlightedID = nil }
                 if let anchor = browser.anchor { proxy.scrollTo(anchor, anchor: .center) }
             }
         }

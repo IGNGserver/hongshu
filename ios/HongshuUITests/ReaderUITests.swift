@@ -43,6 +43,8 @@ final class ReaderUITests: XCTestCase {
 
         let copy = app.buttons["code.copy"]
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
+        XCTAssertGreaterThanOrEqual(copy.frame.height, 44)
+        XCTAssertFalse(normal.label.isEmpty)
         copy.tap()
         XCTAssertTrue(app.buttons["code.copied"].waitForExistence(timeout: 8))
         XCTAssertTrue(copy.waitForExistence(timeout: 6))

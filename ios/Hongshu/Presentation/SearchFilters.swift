@@ -172,7 +172,7 @@ struct ScopeLabel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !query.device.isEmpty {
-                Label(store.sourceName(query.device), systemImage: "iphone.gen3")
+                Label(store.sourceName(query.device), systemImage: "rectangle.portrait")
             }
             if !query.sim.isEmpty {
                 let line = query.device.isEmpty ? query.sim : store.lineName(query.sim, on: query.device)

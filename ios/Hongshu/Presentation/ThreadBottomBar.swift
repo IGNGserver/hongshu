@@ -3,7 +3,8 @@ import SwiftUI
 struct ThreadBottomBar: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let thread: ThreadState
 
     var body: some View {
@@ -30,7 +31,7 @@ struct ThreadBottomBar: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 6)
-                .background(.bar)
+                .readerBarBackground(reduceTransparency: reduceTransparency)
             }
         }
     }

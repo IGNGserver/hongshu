@@ -38,6 +38,10 @@ enum DesignAccent: String, CaseIterable, Identifiable, Sendable {
 enum DesignMotion: String, CaseIterable, Identifiable, Sendable {
     case system, reduced, full
 
+    func disablesAnimations(systemReduced: Bool) -> Bool {
+        systemReduced || self == .reduced
+    }
+
     var id: Self { self }
 
     var title: LocalizedStringKey {
@@ -245,6 +249,10 @@ struct DesignExperienceControls: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var readerReduceMotion = false
+}
+
 private struct DesignEnvironmentModifier: ViewModifier {
     let overrideAccentRaw: String?
     @AppStorage("design.accent") private var storedAccent = DesignAccent.system.rawValue
@@ -256,17 +264,13 @@ private struct DesignEnvironmentModifier: ViewModifier {
     }
 
     private var disableMotion: Bool {
-        let mode = DesignMotion(rawValue: motionRaw) ?? .system
-        switch mode {
-        case .reduced: return true
-        case .full: return false
-        case .system: return systemReduceMotion
-        }
+        (DesignMotion(rawValue: motionRaw) ?? .system).disablesAnimations(systemReduced: systemReduceMotion)
     }
 
     func body(content: Content) -> some View {
         content
             .tint(resolvedTint)
+            .environment(\.readerReduceMotion, disableMotion)
             .transaction { transaction in
                 if disableMotion {
                     transaction.disablesAnimations = true
@@ -364,6 +368,10 @@ extension View {
             self.pickerStyle(.segmented)
             #endif
         }
+    }
+
+    func readerBarBackground(reduceTransparency: Bool) -> some View {
+        background(reduceTransparency ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(.bar))
     }
 
     func designFormContainer() -> some View {

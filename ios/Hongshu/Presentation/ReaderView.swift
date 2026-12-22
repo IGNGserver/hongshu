@@ -51,7 +51,7 @@ private struct Workspace: View {
             }
             .onChange(of: layout, initial: true) { _, layout in
                 columns = layout == .triple ? .all : .doubleColumn
-                compactColumn = scene.visiblePeer == nil ? .content : .detail
+                compactColumn = scene.hasDetail ? .detail : .content
             }
         }
         .sheet(isPresented: $scene.settingsPresented) { SettingsView() }
@@ -61,8 +61,11 @@ private struct Workspace: View {
         }
         .onChange(of: store.openInbox) { scene.showInbox() }
         .onChange(of: scene.visiblePeer, initial: true) { _, peer in
-            compactColumn = peer == nil ? .content : .detail
+            compactColumn = scene.hasDetail ? .detail : .content
             store.showing(peer, sceneID: scene.id)
+        }
+        .onChange(of: scene.hasDetail) { _, visible in
+            compactColumn = visible ? .detail : .content
         }
         .onDisappear { store.showing(nil, sceneID: scene.id) }
         .task(id: phase) {
@@ -144,7 +147,7 @@ private struct Workspace: View {
             }
             .listStyle(.sidebar)
             .navigationTitle("Hongshu")
-            .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 330)
+            .navigationSplitViewColumnWidth(min: 190, ideal: typeSize.isAccessibilitySize ? 280 : 230, max: 330)
         } content: {
             Group {
                 switch scene.destination {
@@ -153,14 +156,15 @@ private struct Workspace: View {
                 case .sources: SourceList()
                 }
             }
-            .navigationSplitViewColumnWidth(min: 290, ideal: 355, max: 530)
+            .navigationSplitViewColumnWidth(min: typeSize.isAccessibilitySize ? 400 : 310,
+                                           ideal: typeSize.isAccessibilitySize ? 420 : 355, max: 530)
         } detail: {
             NavigationStack {
                 if scene.destination == .sources {
                     if let id = scene.selectedSource {
                         SourceDetail(deviceID: id)
                     } else {
-                        ContentUnavailableView("Select a source", systemImage: "iphone.gen3")
+                        ContentUnavailableView("Select a source", systemImage: "rectangle.portrait")
                     }
                 } else if let thread = (scene.destination == .codes ? scene.codes : scene.inbox).thread {
                     ThreadView(thread: thread)
