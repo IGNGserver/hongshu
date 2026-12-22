@@ -6,6 +6,10 @@ enum DesignAccent: String, CaseIterable, Identifiable, Sendable {
 
     var id: Self { self }
 
+    static func resolve(_ raw: String) -> Color {
+        DesignAccent(rawValue: raw)?.color ?? HongshuTheme.brand
+    }
+
     var color: Color? {
         switch self {
         case .system: nil
@@ -20,7 +24,7 @@ enum DesignAccent: String, CaseIterable, Identifiable, Sendable {
 
     var title: LocalizedStringKey {
         switch self {
-        case .system: "System"
+        case .system: "Hongshu default"
         case .blue: "Blue"
         case .green: "Green"
         case .purple: "Purple"
@@ -127,7 +131,7 @@ struct ConnectBrandHeader: View {
                 .foregroundStyle(.tint)
                 .frame(width: 64, height: 64)
                 .background(
-                    Color.accentColor.opacity(0.12),
+                    TintShapeStyle().opacity(0.12),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                 )
                 .accessibilityHidden(true)
@@ -242,19 +246,13 @@ struct DesignExperienceControls: View {
 }
 
 private struct DesignEnvironmentModifier: ViewModifier {
-    let defaultAccent: DesignAccent
     let overrideAccentRaw: String?
     @AppStorage("design.accent") private var storedAccent = DesignAccent.system.rawValue
     @AppStorage("design.motion") private var motionRaw = DesignMotion.system.rawValue
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
-    private var resolvedTint: Color? {
-        let raw = overrideAccentRaw ?? storedAccent
-        let accent = DesignAccent(rawValue: raw) ?? .system
-        if accent == .system {
-            return defaultAccent.color
-        }
-        return accent.color
+    private var resolvedTint: Color {
+        DesignAccent.resolve(overrideAccentRaw ?? storedAccent)
     }
 
     private var disableMotion: Bool {
@@ -304,8 +302,8 @@ private struct DesignHapticModifier<T: Equatable>: ViewModifier {
 }
 
 extension View {
-    func designEnvironment(defaultAccent: DesignAccent = .system, overrideAccentRaw: String? = nil) -> some View {
-        modifier(DesignEnvironmentModifier(defaultAccent: defaultAccent, overrideAccentRaw: overrideAccentRaw))
+    func designEnvironment(overrideAccentRaw: String? = nil) -> some View {
+        modifier(DesignEnvironmentModifier(overrideAccentRaw: overrideAccentRaw))
     }
 
     func designHaptic<T: Equatable>(_ kind: DesignFeedback, trigger: T) -> some View {

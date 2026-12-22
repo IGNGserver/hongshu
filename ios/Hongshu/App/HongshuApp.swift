@@ -64,7 +64,7 @@ private struct ReaderWindow: View {
         .accessibilityHidden(phase != .active)
         .background(WindowShield())
         .preferredColorScheme(store.appearance == .system ? nil : store.appearance == .dark ? .dark : .light)
-        .designEnvironment(defaultAccent: .purple)
+        .designEnvironment()
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onChange(of: phase, initial: true) { _, value in
             if value == .active {
