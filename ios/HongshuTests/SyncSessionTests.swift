@@ -124,6 +124,13 @@ final class SyncSessionTests: XCTestCase {
                 try await store.markRead(message, sceneID: UUID())
                 XCTFail("Inactive scene accepted")
             } catch HubError.staleAction {}
+            let thread = ThreadState(sender: message.sender)
+            await thread.reload(from: store)
+            XCTAssertTrue(thread.rows.cached)
+            thread.jumpToLatest()
+            XCTAssertEqual(thread.anchor, message.id)
+            XCTAssertEqual(store.pendingReads, 0)
+            XCTAssertTrue(store.isUnread(message))
             try await store.markRead(message, sceneID: scene)
             XCTAssertEqual(store.pendingReads, 1)
             XCTAssertFalse(store.isUnread(message))

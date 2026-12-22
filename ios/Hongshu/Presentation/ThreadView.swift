@@ -6,7 +6,6 @@ struct ThreadView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsWindows
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var thread: ThreadState
     @State private var retry = 0
     @State private var readTarget: Message?
@@ -33,6 +32,7 @@ struct ThreadView: View {
                     }
                     .padding()
                 }
+                .scrollDismissesKeyboard(.interactively)
             } else {
                 reader
             }
@@ -200,30 +200,13 @@ struct ThreadView: View {
             .padding(.horizontal)
             .padding(.bottom)
         }
+        .scrollDismissesKeyboard(.interactively)
         .scrollPosition(id: $thread.anchor, anchor: .bottom)
         .onChange(of: thread.anchor) { _, anchor in
             if anchor == rows.items.first?.id { thread.newMessages = false }
         }
-        .safeAreaInset(edge: .bottom) {
-            if let message = store.suggestion, store.shouldShowSuggestion(in: scene.id) {
-                ArrivalHint(item: message) {
-                    scene.showInbox()
-                    scene.inbox.thread = ThreadState(sender: message.sender, focusID: message.id)
-                    store.dismissSuggestion()
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 6)
-                .background(.bar)
-            } else if thread.newMessages {
-                Button("New message", systemImage: "arrow.down") {
-                    withAnimation(reduceMotion ? nil : .default) {
-                        thread.anchor = rows.items.first?.id
-                        thread.newMessages = false
-                    }
-                }
-                .designSecondaryAction()
-                .padding(.bottom, 6)
-            }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ThreadBottomBar(thread: thread)
         }
     }
 

@@ -5,14 +5,15 @@ import XCTest
 
 private func sample(
     _ id: Int64, peer: String = "DEMO", line: String = "Home",
-    outbound: Bool = false, code: String = "", expiry: Int64 = 0
+    outbound: Bool = false, code: String = "", expiry: Int64 = 0,
+    timestamp: Int64 = 500, historical: Bool = false
 ) -> Message {
     let analysis = Analysis(
         otp: code, expiresAt: expiry, category: "", manual: false,
         state: "complete", error: "", revision: 20)
     return Message(
         id: id, deviceID: "phone-a", receiver: line, sender: peer, body: "Synthetic \(id) \(code)",
-        timestamp: 500, subscriptionID: 2, contact: "", historical: false,
+        timestamp: timestamp, subscriptionID: 2, contact: "", historical: historical,
         direction: outbound ? "out" : "in", analysis: analysis, unreadCount: 1)
 }
 
@@ -80,6 +81,38 @@ final class PresentationTests: XCTestCase {
         browser.select(item)
         XCTAssertNil(browser.thread)
         XCTAssertFalse(browser.canOpen(item))
+    }
+
+    @MainActor
+    func testTailUsesSMSOrderAndKeepsReadingPosition() async {
+        let store = PageFixture()
+        let thread = ThreadState(sender: "DEMO")
+        let older = sample(10, timestamp: 100)
+        let first = sample(30, timestamp: 200)
+        let next = sample(20, timestamp: 300)
+        store.results = [
+            .success(page([first, older])),
+            .success(page([next, first], next: "more")),
+            .success(page([older])),
+            .success(page([sample(80, timestamp: 400, historical: true), next, first, older])),
+            .success(page([sample(81, timestamp: 400), next, first, older])),
+        ]
+        await thread.reload(from: store)
+        XCTAssertNil(thread.insertedAtBottom)
+        thread.anchor = older.id
+        await thread.reload(from: store)
+        XCTAssertEqual(thread.anchor, older.id)
+        XCTAssertTrue(thread.rows.items.contains(older))
+        XCTAssertTrue(thread.newMessages)
+        thread.jumpToLatest()
+        XCTAssertEqual(thread.anchor, next.id)
+        XCTAssertFalse(thread.canJump)
+        await thread.reload(from: store)
+        XCTAssertNil(thread.insertedAtBottom)
+        XCTAssertFalse(thread.newMessages)
+        await thread.reload(from: store)
+        XCTAssertEqual(thread.insertedAtBottom, 81)
+        XCTAssertEqual(thread.anchor, 81)
     }
 
     func testLayoutTracksWindowAndReadableWidth() {
