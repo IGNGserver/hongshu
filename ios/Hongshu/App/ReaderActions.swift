@@ -72,6 +72,10 @@ extension ReaderStore {
     }
 
     func copy(_ message: Message, sceneID: UUID) async throws {
+        try await copy(message, sceneID: sceneID, textOnly: false)
+    }
+
+    func copy(_ message: Message, sceneID: UUID, textOnly: Bool) async throws {
         guard let session, let me, message.scope == identity else { throw HubError.staleAction }
         let generation = identity
         try ensureCurrent(generation, sceneID: sceneID)
@@ -83,8 +87,17 @@ extension ReaderStore {
                                                                  epoch: me.epoch),
                   let time = clock?.current() else { throw HubError.staleCode }
             try ensureCurrent(generation, sceneID: sceneID)
-            let duration = try DeliveryPolicy.clipboardDuration(displayed: message, current: current, now: time)
-            platform.copy(current.analysis.otp, for: duration)
+            if textOnly {
+                guard displayed[sceneID] == message.sender,
+                      message.id == current.id, message.sender == current.sender,
+                      current.direction == message.direction, current.body == message.body,
+                      current.analysis == message.analysis, !message.containsCode, !current.containsCode
+                else { throw HubError.staleAction }
+                platform.copy(current.body, for: 60)
+            } else {
+                let duration = try DeliveryPolicy.clipboardDuration(displayed: message, current: current, now: time)
+                platform.copy(current.analysis.otp, for: duration)
+            }
         } catch {
             if error as? HubError == .staleCode { revision &+= 1 }
             await handle(error, generation: generation)

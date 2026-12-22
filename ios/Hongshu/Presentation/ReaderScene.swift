@@ -71,6 +71,9 @@ struct LocalNumber: Equatable {
 
 extension Message {
     var sent: Bool { direction == "out" }
+    var directionLabel: String {
+        sent ? String(localized: "Sent by source phone") : String(localized: "Received")
+    }
     var receivedDate: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
     var containsCode: Bool { direction == "in" && !analysis.otp.isEmpty }
 

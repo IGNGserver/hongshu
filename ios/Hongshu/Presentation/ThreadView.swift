@@ -25,7 +25,7 @@ struct ThreadView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         Text("Selected message").font(.headline)
-                        bubble(selected, previous: nil)
+                        bubble(selected, group: .isolated)
                         Text("This result is outside the latest page of messages.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -45,6 +45,9 @@ struct ThreadView: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                ThreadHeader(title: title, sender: thread.sender, latest: thread.focusedMessage ?? rows.items.first)
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     if thread.fullThread {
@@ -80,6 +83,9 @@ struct ThreadView: View {
             await thread.reload(from: store)
         }
         .refreshable { await reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            rows.updateGrouping()
+        }
         .sheet(
             isPresented: Binding(
                 get: { thread.inspectID != nil },
@@ -185,10 +191,9 @@ struct ThreadView: View {
             } else if rows.items.isEmpty, rows.error == nil, rows.displayed != nil {
                 ContentUnavailableView("No messages in this conversation", systemImage: "bubble.left")
             }
-            LazyVStack(spacing: 12) {
-                ForEach(Array(rows.items.enumerated().reversed()), id: \.element.id) { index, item in
-                    let previous = index + 1 < rows.items.count ? rows.items[index + 1] : nil
-                    bubble(item, previous: previous)
+            LazyVStack(spacing: 0) {
+                ForEach(rows.items.reversed()) { item in
+                    bubble(item, group: rows.grouping[item.id] ?? .isolated)
                 }
             }
             .scrollTargetLayout()
@@ -222,206 +227,9 @@ struct ThreadView: View {
         }
     }
 
-    private func bubble(_ item: Message, previous: Message?) -> some View {
-        MessageBubble(item: item, previous: previous, selected: item.id == thread.focusID) {
+    private func bubble(_ item: Message, group: MessageGrouping) -> some View {
+        MessageBubble(item: item, group: group, selected: item.id == thread.focusID) {
             thread.inspectID = item.id
-        }
-    }
-}
-
-private struct MessageBubble: View {
-    @Environment(ReaderStore.self) private var store
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.scenePhase) private var phase
-    let item: Message
-    let previous: Message?
-    let selected: Bool
-    let inspect: () -> Void
-    @State private var reveal = false
-
-    init(item: Message, previous: Message?, selected: Bool, inspect: @escaping () -> Void) {
-        self.item = item
-        self.previous = previous
-        self.selected = selected
-        self.inspect = inspect
-    }
-
-    private var newDay: Bool {
-        guard let previous else { return true }
-        return !Calendar.current.isDate(item.receivedDate, inSameDayAs: previous.receivedDate)
-    }
-
-    private var differentLine: Bool {
-        newDay || previous?.receiver != item.receiver || previous?.deviceID != item.deviceID
-    }
-
-    var body: some View {
-        VStack(spacing: 8) {
-            if newDay {
-                Text(item.receivedDate, format: .dateTime.year().month().day().weekday())
-                    .font(.caption.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-            }
-            if differentLine {
-                Label(store.sourceLabel(item), systemImage: "simcard")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            HStack {
-                if item.sent { Spacer(minLength: typeSize.isAccessibilitySize ? 0 : 30) }
-                bubble
-                if !item.sent { Spacer(minLength: typeSize.isAccessibilitySize ? 0 : 30) }
-            }
-            .padding(.top, timeGap ? 12 : 0)
-        }
-        .frame(maxWidth: 690)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .onChange(of: item.analysis) { reveal = false }
-        .onChange(of: phase) { if phase != .active { reveal = false } }
-    }
-
-    private var timeGap: Bool {
-        guard let previous, !newDay else { return false }
-        return item.receivedDate.timeIntervalSince(previous.receivedDate) > 15 * 60
-    }
-
-    private var bubble: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if selected {
-                Label("Selected message", systemImage: "scope")
-                    .font(.footnote.weight(.semibold))
-            }
-            if item.containsCode {
-                if reveal {
-                    Text(verbatim: item.body).privacySensitive()
-                    Text(verbatim: item.analysis.otp)
-                        .font(.title2.monospacedDigit().weight(.medium))
-                        .privacySensitive()
-                }
-                Button(reveal ? String(localized: "Hide verification code") : String(localized: "Reveal verification code")) {
-                    reveal.toggle()
-                }
-                .frame(minHeight: 44)
-                CodeControls(item: item)
-            } else {
-                Text(verbatim: item.body)
-                    .textSelection(.enabled)
-            }
-            HStack(spacing: 6) {
-                Text(item.sent ? String(localized: "Sent") : String(localized: "Received"))
-                Text(item.receivedDate, style: .time).monospacedDigit()
-                Button(action: inspect) {
-                    Label("Message details", systemImage: "info.circle")
-                        .labelStyle(.iconOnly)
-                        .font(.body)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("message.info")
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
-        .accessibilityElement(children: .contain)
-        .background(
-            Color(uiColor: item.sent ? .systemGray5 : .secondarySystemBackground),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay {
-            if contrast == .increased || selected {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary), lineWidth: 2)
-            }
-        }
-    }
-}
-
-private struct MessageInspector: View {
-    @Environment(ReaderStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
-    @State private var links: [MessageLink] = []
-    @State private var opening: MessageLink?
-    let item: Message
-
-    init(item: Message) { self.item = item }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("Peer", value: item.sender)
-                    LabeledContent("Line", value: item.receiver)
-                    LabeledContent("Source", value: store.sourceName(item.deviceID))
-                    LabeledContent("Message date", value: item.receivedDate.formatted(date: .long, time: .standard))
-                    LabeledContent("Direction") { Text(item.sent ? String(localized: "Sent") : String(localized: "Received")) }
-                    LabeledContent("Imported history") { Text(item.historical ? String(localized: "Yes") : String(localized: "No")) }
-                    if let group = MessageGroup(rawValue: item.analysis.category), group != .all {
-                        LabeledContent("Category", value: group.title)
-                    }
-                } footer: {
-                    if item.sent { Text("The source phone sent this message.") }
-                }
-                if !item.containsCode, !links.isEmpty {
-                    Section("HTTPS links") {
-                        ForEach(links) { link in
-                            Button {
-                                opening = link
-                            } label: {
-                                Label(link.authority, systemImage: "arrow.up.right.square")
-                            }
-                        }
-                    }
-                }
-            }
-            .task(id: item.analysis) {
-                opening = nil
-                links = []
-                guard !item.containsCode, item.body.localizedCaseInsensitiveContains("https://") else { return }
-                let body = item.body
-                let result = await Task.detached(priority: .utility) {
-                    Self.detectLinks(in: body)
-                }.value
-                if !Task.isCancelled { links = result }
-            }
-            .confirmationDialog(
-                "Open an external link?",
-                isPresented: Binding(
-                    get: { opening != nil },
-                    set: { if !$0 { opening = nil } }
-                ),
-                titleVisibility: .visible, presenting: opening
-            ) { link in
-                Button("Open \(link.authority)") {
-                    if !item.containsCode, links.contains(where: { $0.id == link.id }) { openURL(link.id) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { link in
-                Text("The destination \(link.authority) will receive the full link, which may contain personal information.")
-            }
-            .navigationTitle("Message details")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-                        .accessibilityIdentifier("details.close")
-                }
-            }
-        }
-    }
-
-    private nonisolated static func detectLinks(in text: String) -> [MessageLink] {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
-        let matches = detector.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        var seen = Set<URL>()
-        return matches.compactMap { match in
-            guard let url = match.url, seen.insert(url).inserted else { return nil }
-            return MessageLink(url)
         }
     }
 }

@@ -73,6 +73,17 @@ struct PageWindow {
 @MainActor @Observable
 final class PagedReader {
     private var window = PageWindow()
+    private(set) var grouping: [Int64: MessageGrouping] = [:]
+
+    func updateGrouping() {
+        guard let displayed, displayed.result == .messages, !displayed.query.sender.isEmpty else {
+            grouping = [:]
+            return
+        }
+        let query = displayed.query
+        grouping = MessageGrouping.layout(items, filtered: query != MessageQuery(sender: query.sender))
+    }
+
     private var generation = UUID()
     private(set) var displayed: SearchScope?
     private(set) var loading = false
@@ -90,6 +101,7 @@ final class PagedReader {
     }
 
     func clear() {
+        grouping = [:]
         cancel()
         window = PageWindow()
         displayed = nil
@@ -142,6 +154,7 @@ final class PagedReader {
             guard token == generation else { return }
             window = candidate
             displayed = request
+            updateGrouping()
         } catch {
             guard token == generation, !Task.isCancelled else { return }
             if case HubError.aiDisabled = error { groupUnavailable = true }
