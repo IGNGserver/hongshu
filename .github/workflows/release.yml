@@ -438,6 +438,13 @@ jobs:
   publish:
     name: Publish verified release set
     needs: [prepare, server-web, android, ios, image]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.server-web.result == 'success' &&
+      needs.android.result == 'success' &&
+      needs.ios.result == 'success' &&
+      needs.image.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
