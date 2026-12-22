@@ -45,7 +45,9 @@ final class ReaderUITests: XCTestCase {
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
         copy.tap()
         XCTAssertTrue(app.buttons["code.copied"].waitForExistence(timeout: 8))
+        XCTAssertTrue(copy.waitForExistence(timeout: 6))
         XCTAssertTrue(normal.exists)
+        XCTAssertTrue(normal.isHittable)
         XCTAssertFalse(app.buttons["thread.actions"].exists)
 
         normal.tap()

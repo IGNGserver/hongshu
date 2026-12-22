@@ -15,9 +15,13 @@ struct BrowserView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsWindows
     @Bindable var browser: BrowserState
+    let compact: Bool
     @State private var retry = 0
 
-    init(browser: BrowserState) { self.browser = browser }
+    init(browser: BrowserState, compact: Bool = true) {
+        self.browser = browser
+        self.compact = compact
+    }
 
     private var rows: PagedReader { browser.rows }
     private var selectedID: Int64? {
@@ -35,6 +39,7 @@ struct BrowserView: View {
                     .searchable(
                         text: $browser.scope.query.q,
                         isPresented: $browser.searchPresented,
+                        placement: compact ? .navigationBarDrawer(displayMode: .always) : .automatic,
                         prompt: "Search the Hub"
                     )
                     .textInputAutocapitalization(.never)
@@ -42,6 +47,7 @@ struct BrowserView: View {
             }
         }
         .navigationTitle(browser.destination.title)
+        .navigationBarTitleDisplayMode(compact ? .large : .inline)
         .toolbar {
             if browser.scope.local == nil {
                 ToolbarItem(placement: .primaryAction) {
@@ -53,22 +59,24 @@ struct BrowserView: View {
                 }
             }
             ToolbarItem(placement: .secondaryAction) {
-                Button("Find on Hub", systemImage: "magnifyingglass") {
-                    if browser.scope.local != nil { browser.reset() }
-                    browser.searchPresented = true
-                }
-                .keyboardShortcut("f")
-            }
-            if !browser.isCodes {
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Choose local contact", systemImage: "person.crop.circle") {
-                        browser.pickingContact = true
+                Menu {
+                    Button("Find on Hub", systemImage: "magnifyingglass") {
+                        if browser.scope.local != nil { browser.reset() }
+                        browser.searchPresented = true
                     }
-                    if let number = browser.localNumber {
-                        Button("Find selected contact", systemImage: "person.crop.circle.badge.checkmark") {
-                            browser.pick(number)
+                    .keyboardShortcut("f")
+                    if !browser.isCodes {
+                        Button("Choose local contact", systemImage: "person.crop.circle") {
+                            browser.pickingContact = true
+                        }
+                        if let number = browser.localNumber {
+                            Button("Find selected contact", systemImage: "person.crop.circle.badge.checkmark") {
+                                browser.pick(number)
+                            }
                         }
                     }
+                } label: {
+                    Label("More actions", systemImage: "ellipsis.circle")
                 }
             }
             ToolbarItem(placement: .primaryAction) { SettingsButton() }
@@ -118,6 +126,22 @@ struct BrowserView: View {
         retry += 1
     }
 
+    @ViewBuilder private func rowActions(_ item: Message) -> some View {
+        if store.sourceDevices.contains(where: { $0.id == item.deviceID }) {
+            Button("View source", systemImage: "simcard") {
+                guard browser.canOpen(item) else { return }
+                scene.selectedSource = item.deviceID
+                scene.destination = .sources
+            }
+        }
+        if supportsWindows {
+            Button("Open in new window", systemImage: "macwindow.badge.plus") {
+                guard browser.canOpen(item), let filter = rows.displayed?.query else { return }
+                openWindow(value: store.openRoute(sender: item.sender, messageID: item.id, filter: filter))
+            }
+        }
+    }
+
     private var resultList: some View {
         ScrollViewReader { proxy in
             List(selection: $browser.highlightedID) {
@@ -132,21 +156,17 @@ struct BrowserView: View {
                         asMessage: rows.displayed?.result == .messages,
                         filtered: rows.displayed?.filtered == true,
                         selected: item.id == selectedID,
+                        showChevron: compact,
                         open: { browser.select(item) }
                     )
                     .tag(item.id)
-                    .disabled(rows.displayed != browser.scope.effective)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 16))
                     .contextMenu {
-                        Button("Open conversation", systemImage: "bubble.left") {
-                            browser.select(item)
-                        }
-                        if supportsWindows {
-                            Button("Open in new window", systemImage: "macwindow.badge.plus") {
-                                let filter = rows.displayed?.query ?? MessageQuery()
-                                openWindow(value: store.openRoute(sender: item.sender, messageID: item.id, filter: filter))
-                            }
-                        }
+                        Button("Open conversation", systemImage: "bubble.left") { browser.select(item) }
+                        rowActions(item)
                     }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) { rowActions(item) }
+                    .disabled(rows.displayed != browser.scope.effective)
                 }
                 if rows.more, !rows.loading, rows.displayed == browser.scope {
                     Button("Load more") {
@@ -158,7 +178,8 @@ struct BrowserView: View {
             .listStyle(.plain)
             .scrollDismissesKeyboard(.interactively)
             .onKeyPress(.return) {
-                guard !browser.searchPresented, let id = browser.highlightedID,
+                guard !browser.searchPresented, rows.displayed == browser.scope.effective,
+                    let id = browser.highlightedID,
                     let item = rows.items.first(where: { $0.id == id })
                 else { return .ignored }
                 browser.select(item)
