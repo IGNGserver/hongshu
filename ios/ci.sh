@@ -8,17 +8,19 @@ export DEVELOPER_DIR
 os=$(sw_vers -productVersion)
 machine=$(uname -m)
 echo "macOS $os $machine • $DEVELOPER_DIR"
-archive_only=${HONGSHU_ALLOW_X86_ARCHIVE_ONLY:-0}
-if [[ "$archive_only" == "1" ]]; then
-  echo "Self-hosted x86_64 archive-only mode enabled (skipping iOS 27 arm64 simulator tests)"
-else
+allow_x86_archive_only=${HONGSHU_ALLOW_X86_ARCHIVE_ONLY:-0}
+archive_only=${HONGSHU_ARCHIVE_ONLY:-$allow_x86_archive_only}
+if [[ "$allow_x86_archive_only" != "1" ]]; then
   [[ "$machine" == arm64 && ( "$os" == 27.* || "$os" =~ ^26\.([6-9]|[1-9][0-9]+)($|\.) ) ]]
+fi
+if [[ "$archive_only" == "1" ]]; then
+  echo "Archive-only mode enabled (skipping simulator re-tests)"
 fi
 toolchain=$(xcodebuild -version)
 compiler=$(xcrun swift --version 2>&1)
 echo "$toolchain"
 echo "$compiler"
-if [[ "$archive_only" != "1" ]]; then
+if [[ "$allow_x86_archive_only" != "1" ]]; then
   grep -Eq '^Xcode 27([.]|$)' <<< "$toolchain"
 fi
 grep -Eq 'Swift version 6\.([4-9]|[1-9][0-9]+)(\.| )' <<< "$compiler"

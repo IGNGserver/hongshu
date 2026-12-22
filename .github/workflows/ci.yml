@@ -60,7 +60,7 @@ jobs:
     if: needs.scope.outputs.ios == 'true' && vars.FORCE_SELF_HOSTED_IOS != 'true'
     runs-on: xcode-27
     # Two sequential devices (5m build + 20m cold start and tests each), then archive.
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -84,7 +84,7 @@ jobs:
     needs: [scope, ios_official]
     if: ${{ always() && !cancelled() && needs.scope.outputs.ios == 'true' && (vars.FORCE_SELF_HOSTED_IOS == 'true' || (needs.ios_official.result != 'success' && needs.ios_official.result != 'skipped')) }}
     runs-on: [self-hosted, macOS, X64, ios27-sdk]
-    timeout-minutes: 60
+    timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode-26.6-iOS27.app/Contents/Developer
       TOOLCHAINS: org.swift.644202612011a
