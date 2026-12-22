@@ -29,6 +29,7 @@
 				INFOPLIST_FILE = App.plist;
 				"INFOPLIST_FILE[sdk=iphonesimulator*]" = Simulator.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 			};
 			name = Debug;
@@ -40,6 +41,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(HONGSHU_BUNDLE)";
 				INFOPLIST_FILE = App.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 			};
 			name = Release;

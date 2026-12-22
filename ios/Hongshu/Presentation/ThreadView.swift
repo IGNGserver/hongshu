@@ -335,7 +335,7 @@ private struct MessageBubble: View {
         .overlay {
             if contrast == .increased || selected {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(selected ? Color.accentColor : Color.primary, lineWidth: 2)
+                    .strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary), lineWidth: 2)
             }
         }
     }

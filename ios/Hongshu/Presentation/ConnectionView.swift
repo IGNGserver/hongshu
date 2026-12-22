@@ -71,7 +71,7 @@ struct ConnectionView: View {
                             }
                         } icon: {
                             Image(systemName: tested ? "checkmark.circle.fill" : "lock.shield.fill")
-                                .foregroundStyle(.green)
+                                .foregroundStyle(tested ? Color.green : Color.secondary)
                         }
                     }
                 } header: {
