@@ -88,6 +88,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode-26.6-iOS27.app/Contents/Developer
       TOOLCHAINS: org.swift.644202612011a
+      HONGSHU_ALLOW_X86_ARCHIVE_ONLY: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
