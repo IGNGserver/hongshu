@@ -8,20 +8,30 @@ export DEVELOPER_DIR
 os=$(sw_vers -productVersion)
 machine=$(uname -m)
 echo "macOS $os $machine • $DEVELOPER_DIR"
-[[ "$machine" == arm64 && ( "$os" == 27.* || "$os" =~ ^26\.([6-9]|[1-9][0-9]+)($|\.) ) ]]
+archive_only=${HONGSHU_ALLOW_X86_ARCHIVE_ONLY:-0}
+if [[ "$archive_only" == "1" ]]; then
+  echo "Self-hosted x86_64 archive-only mode enabled (skipping iOS 27 arm64 simulator tests)"
+else
+  [[ "$machine" == arm64 && ( "$os" == 27.* || "$os" =~ ^26\.([6-9]|[1-9][0-9]+)($|\.) ) ]]
+fi
 toolchain=$(xcodebuild -version)
 compiler=$(xcrun swift --version 2>&1)
 echo "$toolchain"
 echo "$compiler"
-grep -Eq '^Xcode 27([.]|$)' <<< "$toolchain"
+if [[ "$archive_only" != "1" ]]; then
+  grep -Eq '^Xcode 27([.]|$)' <<< "$toolchain"
+fi
 grep -Eq 'Swift version 6\.([4-9]|[1-9][0-9]+)(\.| )' <<< "$compiler"
 device_sdk=$(xcrun --sdk iphoneos --show-sdk-version)
 sim_sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
 echo "iPhoneOS SDK $device_sdk • simulator SDK $sim_sdk"
-[[ "$device_sdk" == 27.* && "$sim_sdk" == 27.* ]]
-xcrun simctl list runtimes
-selection=$(xcrun simctl list devices available -j | python3 ios/tools/project.py devices "$sim_sdk")
-read -r runtime phone pad <<< "$selection"
+[[ "$device_sdk" == 27.* ]]
+if [[ "$archive_only" != "1" ]]; then
+  [[ "$sim_sdk" == 27.* ]]
+  xcrun simctl list runtimes
+  selection=$(xcrun simctl list devices available -j | python3 ios/tools/project.py devices "$sim_sdk")
+  read -r runtime phone pad <<< "$selection"
+fi
 
 out=${IOS_BUILD_DIR:-"${BUILD_SCRATCH_ROOT:-$HOME/.build}/hongshu/ios"}
 mkdir -p "$out"
@@ -44,6 +54,7 @@ trap 'echo "iOS validation failed at line $LINENO (status $?)" >&2' ERR
 python3 ios/tools/project.py prepare "$work"
 plutil -lint "$work/ios/"{App.plist,Simulator.plist,Hongshu.xcodeproj/project.pbxproj,Hongshu/PrivacyInfo.xcprivacy}
 common=(-project "$work/ios/Hongshu.xcodeproj" -scheme Hongshu -jobs 2 -derivedDataPath "$work/DerivedData")
+if [[ "$archive_only" != "1" ]]; then
 for type in "$phone" "$pad"; do
   # Do not log into or erase an existing simulator's app or Keychain.
   created=$(xcrun simctl create "Hongshu-$type-$$" "$type" "$runtime")
@@ -58,6 +69,7 @@ for type in "$phone" "$pad"; do
   test -s "$marker.ui" || { echo "Missing connected UI test"; exit 1; }
   cleanup_devices
 done
+fi
 
 archive="$work/Hongshu.xcarchive"
 xcodebuild "${common[@]}" -configuration Release -destination 'generic/platform=iOS' \

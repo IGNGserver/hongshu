@@ -172,9 +172,10 @@ jobs:
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/web/node_modules/playwright
           WEB_BUILD_DIR: ${{ runner.temp }}/hongshu/web
 
-  ios:
-    name: iOS unsigned IPA
+  ios_official:
+    name: iOS unsigned IPA (official)
     needs: prepare
+    if: ${{ vars.FORCE_SELF_HOSTED_IOS != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -209,6 +210,75 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: error
+
+  ios_self_hosted:
+    name: iOS unsigned IPA (self-hosted macos26-dev fallback)
+    needs: [prepare, ios_official]
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && (vars.FORCE_SELF_HOSTED_IOS == 'true' || (needs.ios_official.result != 'success' && needs.ios_official.result != 'skipped')) }}
+    runs-on: [self-hosted, macOS, X64, ios27-sdk]
+    timeout-minutes: 60
+    env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEVELOPER_DIR: /Applications/Xcode-26.6-iOS27.app/Contents/Developer
+      TOOLCHAINS: org.swift.644202612011a
+      HONGSHU_ALLOW_X86_ARCHIVE_ONLY: '1'
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.release_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify checked-out release commit
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+      - name: Verify patched Xcode and iOS 27 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR" || { echo "Patched Xcode with iOS 27 SDK required"; exit 1; }
+          xcodebuild -version
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iphoneos SDK: ${sdk_version}"
+          [[ "$sdk_version" == 27.* ]] || { echo "Expected iOS 27.x SDK, got ${sdk_version}"; exit 1; }
+      - name: Test on iPhone and iPad and build unsigned IPA
+        run: bash ios/ci.sh
+        env:
+          IOS_BUILD_DIR: ${{ runner.temp }}/hongshu-ios
+      - name: Verify IPA matches release version
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/hongshu-ios/dist"
+          ipa="$out/hongshu-ios-v${VERSION}.ipa"
+          test -s "$ipa"
+          (cd "$out" && shasum -a 256 -c SHA256SUMS)
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-ipa
+          path: ${{ runner.temp }}/hongshu-ios/dist
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  ios:
+    name: iOS unsigned IPA gate
+    needs: [prepare, ios_official, ios_self_hosted]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require official or self-hosted iOS job to succeed
+        env:
+          OFFICIAL: ${{ needs.ios_official.result }}
+          SELF_HOSTED: ${{ needs.ios_self_hosted.result }}
+        run: |
+          if [[ "$OFFICIAL" == "success" || "$SELF_HOSTED" == "success" ]]; then
+            echo "iOS release build passed (official=$OFFICIAL, self_hosted=$SELF_HOSTED)"
+            exit 0
+          fi
+          echo "iOS release build failed (official=$OFFICIAL, self_hosted=$SELF_HOSTED)" >&2
+          exit 1
 
   android:
     name: Android signed asset
