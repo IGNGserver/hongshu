@@ -9,6 +9,12 @@ enum MessageGroup: String {
         ai ? [.all, .otp, .personal, .notification, .promotion, .spam, .pending] : [.all, .otp, .other]
     }
 
+    var countKey: String { self == .all ? "all" : rawValue }
+
+    var categoryTitle: String {
+        self == .otp ? String(localized: "Code messages") : title
+    }
+
     var title: String {
         switch self {
         case .all: String(localized: "All categories")
@@ -85,6 +91,23 @@ struct MessageFilterMenu: View {
         }
     }
 
+    private func categoryTitle(_ group: MessageGroup) -> String {
+        let title = group == .otp ? String(localized: "Filter code messages") : group.title
+        guard let request = browser.countRequest(identity: store.identity, revision: store.revision, online: store.online),
+              request == browser.totalsKey, let count = browser.totals[group.countKey] else { return title }
+        return String(localized: "\(title) · Total messages: \(count)")
+    }
+
+    private var categoryItems: some View {
+        ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
+            let selected = browser.scope.query.group == group.rawValue
+            Button(categoryTitle(group), systemImage: selected ? "checkmark" : "tag") {
+                browser.chooseGroup(group)
+            }
+            .accessibilityIdentifier("filters.category.\(group.countKey)")
+        }
+    }
+
     private var menu: some View {
         Menu {
             Section("Shortcuts") {
@@ -107,13 +130,13 @@ struct MessageFilterMenu: View {
             if !browser.isCodes {
                 if store.me?.aiEnabled == true {
                     Menu("Category", systemImage: "tag") {
-                        CategoryChoices(browser: browser, sidebar: false)
+                        categoryItems
                     }
                     .accessibilityIdentifier("filters.categories")
                 } else {
                     // The three standard choices fit in the primary menu.
                     Section("Category") {
-                        CategoryChoices(browser: browser, sidebar: false)
+                        categoryItems
                     }
                 }
             }
@@ -160,31 +183,20 @@ struct SourceChoices: View {
     }
 }
 
-struct CategoryChoices: View {
+struct SidebarCategories: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
-    let browser: BrowserState
-    let sidebar: Bool
 
     var body: some View {
         ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
-            let selected = scene.destination == browser.destination && browser.scope.query.group == group.rawValue
-            let key = group == .all ? "all" : group.rawValue
-            Button(title(group), systemImage: selected ? "checkmark" : "tag") {
-                scene.destination = browser.destination
-                browser.chooseGroup(group)
+            let selected = scene.destination == .conversations && scene.inbox.scope.query.group == group.rawValue
+            Button(group.categoryTitle, systemImage: selected ? "checkmark" : "tag") {
+                scene.destination = .conversations
+                scene.inbox.chooseGroup(group)
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("\(sidebar ? "sidebar" : "filters").category.\(key)")
+            .accessibilityIdentifier("sidebar.category.\(group.countKey)")
         }
-    }
-
-    private func title(_ group: MessageGroup) -> String {
-        let key = group == .all ? "all" : group.rawValue
-        let title = group == .otp ? String(localized: "Code messages") : group.title
-        guard !sidebar, let request = browser.countRequest(identity: store.identity, revision: store.revision, online: store.online),
-              request == browser.totalsKey, let count = browser.totals[key] else { return title }
-        return String(localized: "\(title) · Total messages: \(count)")
     }
 }
 

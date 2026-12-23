@@ -49,7 +49,7 @@ struct BrowserView: View {
             }
         }
         .navigationTitle(browser.destination.title)
-        .navigationBarTitleDisplayMode(compact ? .large : .inline)
+        .navigationBarTitleDisplayMode(compact && !typeSize.isAccessibilitySize ? .large : .inline)
         .toolbar {
             if browser.scope.local == nil {
                 ToolbarItem(placement: .primaryAction) {

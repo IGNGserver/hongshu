@@ -73,10 +73,15 @@ final class ReaderUITests: XCTestCase {
         let filter = app.buttons["filters.open"].firstMatch
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         filter.tap()
-        // The fixture has no AI categories. Exercise the direct menu choice,
-        // never the similarly named iPad sidebar or the independent Codes browser.
-        let codesOnly = app.descendants(matching: .any)["filters.category.otp"].firstMatch
-        XCTAssertTrue(codesOnly.waitForExistence(timeout: 5))
+        // A system menu can expose a UIAction by its visible title without
+        // forwarding the SwiftUI identifier. The suffix is the optional total.
+        // Neither the Codes shortcut nor the iPad sidebar has this title.
+        let menu = app.descendants(matching: .any)
+        let codesOnly = menu.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Filter code messages"
+        )).firstMatch
+        XCTAssertTrue(codesOnly.waitForExistence(timeout: 10))
+        XCTAssertTrue(codesOnly.isHittable)
         codesOnly.tap()
         XCTAssertTrue(normal.waitForNonExistence(timeout: 10))
         XCTAssertTrue(copy.waitForExistence(timeout: 10))
@@ -86,7 +91,9 @@ final class ReaderUITests: XCTestCase {
         clear.tap()
         XCTAssertTrue(normal.waitForExistence(timeout: 10))
         filter.tap()
-        let edit = app.buttons["filters.editSender"].firstMatch
+        let edit = menu.matching(NSPredicate(
+            format: "identifier == %@ OR label BEGINSWITH %@", "filters.editSender", "Exact sender"
+        )).firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap()
         let sender = app.textFields["filters.sender"]

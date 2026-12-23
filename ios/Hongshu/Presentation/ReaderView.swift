@@ -178,7 +178,7 @@ private struct ReaderSidebar: View {
                 }
             }
             Section("Category") {
-                CategoryChoices(browser: scene.inbox, sidebar: true)
+                SidebarCategories()
             }
             Section { SettingsButton() }
         }
