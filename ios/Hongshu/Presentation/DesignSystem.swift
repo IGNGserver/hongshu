@@ -357,7 +357,8 @@ extension View {
         if accessibilitySize {
             self.pickerStyle(.menu)
         } else {
-            #if compiler(>=6.4)
+            // A Swift 6.4 toolchain can still target a simulator SDK with SwiftUI 7.
+            #if compiler(>=6.4) && canImport(SwiftUI, _version: 8.0)
             if #available(iOS 27, *) {
                 self.pickerStyle(.tabs)
             } else {

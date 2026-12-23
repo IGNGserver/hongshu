@@ -172,7 +172,7 @@ struct MessageBubble: View {
                 .labelStyle(.iconOnly)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(minWidth: DesignMetrics.minimumHitSize, minHeight: 46)
                 .contentShape(Rectangle())
         }
         .fixedSize()
