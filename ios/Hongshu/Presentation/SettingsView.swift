@@ -10,9 +10,11 @@ struct SettingsView: View {
     @State private var running = false
     @State private var failure: String?
 
+    var presentedAsSheet = false
+
     var body: some View {
         @Bindable var store = store
-        NavigationStack {
+        Group {
             Form {
                 connection
                 Section {
@@ -70,8 +72,10 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                if presentedAsSheet {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    }
                 }
             }
             .confirmationDialog("Sign out of this Hub?", isPresented: $signingOut, titleVisibility: .visible) {

@@ -31,6 +31,8 @@ struct BrowserView: View {
     }
 
     var body: some View {
+        let counts = browser.countRequest(identity: store.identity, revision: store.revision,
+                                          online: store.online && phase == .active && scene.destination == browser.destination)
         Group {
             if browser.scope.local != nil {
                 resultList
@@ -51,15 +53,17 @@ struct BrowserView: View {
         .toolbar {
             if browser.scope.local == nil {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Filter messages", systemImage: "line.3.horizontal.decrease.circle") {
-                        browser.filterDraft = browser.scope.query
-                        browser.showingFilter = true
-                    }
-                    .accessibilityIdentifier("filters.open")
+                    MessageFilterMenu(browser: browser, compact: compact)
                 }
             }
-            ToolbarItem(placement: .secondaryAction) {
+            ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    if !browser.isCodes {
+                        Button("Codes", systemImage: ReaderDestination.codes.symbol) { scene.navigate(to: .codes) }
+                            .accessibilityIdentifier("destination.codes")
+                    }
+                    Button("Sources", systemImage: ReaderDestination.sources.symbol) { scene.navigate(to: .sources) }
+                        .accessibilityIdentifier("destination.sources")
                     Button("Find on Hub", systemImage: "magnifyingglass") {
                         if browser.scope.local != nil { browser.reset() }
                         browser.searchPresented = true
@@ -78,10 +82,10 @@ struct BrowserView: View {
                 } label: {
                     Label("More actions", systemImage: "ellipsis.circle")
                 }
+                .accessibilityIdentifier("browser.more")
             }
             ToolbarItem(placement: .primaryAction) { SettingsButton() }
         }
-        .sheet(isPresented: $browser.showingFilter) { SearchFilters(browser: browser) }
         .sheet(isPresented: $browser.pickingContact) {
             ContactPicker { selected in
                 browser.pickingContact = false
@@ -93,6 +97,7 @@ struct BrowserView: View {
         .alert("Choose a complete phone number", isPresented: $browser.invalidNumber) {
             Button("OK", role: .cancel) {}
         }
+        .task(id: counts) { await browser.loadTotals(for: counts, from: store) }
         .task(id: QueryRefresh(scope: browser.scope, revision: store.revision, retry: retry, active: phase == .active)) {
             guard phase == .active else {
                 rows.cancel()
@@ -105,9 +110,9 @@ struct BrowserView: View {
             guard request == browser.scope else { return }
             await rows.load(request, from: store)
             guard !Task.isCancelled else { return }
-            if rows.groupUnavailable { browser.scope.query.group = "" }
+            if rows.groupUnavailable { browser.chooseGroup(.all) }
         }
-        .onChange(of: store.me?.aiEnabled) { _, enabled in
+        .onChange(of: store.me?.aiEnabled, initial: true) { _, enabled in
             let valid = MessageGroup.allowed(ai: enabled == true)
             if !valid.contains(where: { $0.rawValue == browser.scope.query.group }) {
                 browser.scope.query.group = ""
@@ -116,10 +121,6 @@ struct BrowserView: View {
         }
         .onChange(of: selectedID, initial: true) { _, id in
             if !compact { browser.highlightedID = id }
-        }
-        .onChange(of: browser.scope) {
-            browser.anchor = nil
-            browser.highlightedID = nil
         }
         .refreshable { await reload() }
     }
@@ -140,7 +141,8 @@ struct BrowserView: View {
         if supportsWindows {
             Button("Open in new window", systemImage: "macwindow.badge.plus") {
                 guard browser.canOpen(item), let filter = rows.displayed?.query else { return }
-                openWindow(value: store.openRoute(sender: item.sender, messageID: item.id, filter: filter))
+                openWindow(value: store.openRoute(sender: item.sender, messageID: item.id, filter: filter,
+                                                 destination: browser.destination))
             }
         }
     }
@@ -212,9 +214,9 @@ struct BrowserView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            if browser.scope.query.hasFilters, browser.scope != BrowserState.initial(browser.destination) {
+            if browser.hasFilters {
                 ScopeLabel(query: browser.scope.query, includePeer: true)
-                Button("Clear filters") { browser.reset() }
+                Button("Clear filters") { browser.clearFilters() }
                     .accessibilityIdentifier("filters.clear")
             }
         }
@@ -268,7 +270,13 @@ struct BrowserView: View {
             ContentUnavailableView {
                 Label("No matches", systemImage: "magnifyingglass")
             } actions: {
-                Button("Clear filters") { browser.reset() }
+                if browser.scope.local != nil {
+                    Button("Return to inbox") { browser.reset() }
+                } else if browser.hasFilters {
+                    Button("Clear filters") { browser.clearFilters() }
+                } else {
+                    Button("Clear search") { browser.scope.query.q = "" }
+                }
             }
         } else if browser.isCodes {
             ContentUnavailableView("No codes", systemImage: "number.square")
@@ -276,7 +284,7 @@ struct BrowserView: View {
             ContentUnavailableView {
                 Label("No conversations", systemImage: "bubble.left.and.bubble.right")
             } actions: {
-                Button("Check sources") { scene.destination = .sources }
+                Button("Check sources") { scene.navigate(to: .sources) }
             }
         }
     }

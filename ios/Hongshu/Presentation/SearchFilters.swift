@@ -23,102 +23,199 @@ enum MessageGroup: String {
     }
 }
 
-struct SearchFilters: View {
-    @Environment(ReaderStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @Bindable var browser: BrowserState
-    @State private var counts: [String: Int64] = [:]
+struct CountRequest: Equatable {
+    let identity: UUID
+    let revision: Int
+    let query: MessageQuery
+}
 
-    init(browser: BrowserState) { self.browser = browser }
-
-    private var phones: [String] {
-        let id = browser.filterDraft.device
-        let visible = store.sims.filter { id.isEmpty || $0.deviceID == id }
-        return Set(visible.map(\.phone)).sorted()
-    }
-
-    private var countQuery: MessageQuery {
-        var query = browser.filterDraft
+extension BrowserState {
+    func countRequest(identity: UUID, revision: Int, online: Bool) -> CountRequest? {
+        guard online, !isCodes, scope.local == nil else { return nil }
+        var query = scope.query
         query.group = ""
-        return query
+        return CountRequest(identity: identity, revision: revision, query: query)
     }
+
+    func loadTotals(for request: CountRequest?, from store: ReaderStore) async {
+        guard let request else {
+            totalsKey = nil
+            totals = [:]
+            return
+        }
+        guard totalsKey != request else { return }
+        totalsKey = nil
+        totals = [:]
+        do {
+            try await Task.sleep(for: .milliseconds(300))
+            let result = try await store.counts(request.query)
+            guard !Task.isCancelled,
+                  countRequest(identity: store.identity, revision: store.revision, online: store.online) == request
+            else { return }
+            totals = result
+            totalsKey = request
+        } catch {
+            // Totals are optional. The result list owns connection feedback.
+        }
+    }
+}
+
+struct MessageFilterMenu: View {
+    @Environment(ReaderStore.self) private var store
+    @Environment(ReaderScene.self) private var scene
+    @Bindable var browser: BrowserState
+    let compact: Bool
+
+    private var editing: Binding<Bool> {
+        Binding(get: { browser.senderDraft != nil }, set: { if !$0 { browser.senderDraft = nil } })
+    }
+
+    var body: some View {
+        if compact {
+            menu.sheet(isPresented: editing) {
+                SenderFilterEditor(browser: browser)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+        } else {
+            menu.popover(isPresented: editing) {
+                SenderFilterEditor(browser: browser)
+                    .frame(minWidth: 340, minHeight: 320)
+            }
+        }
+    }
+
+    private var menu: some View {
+        Menu {
+            Section("Shortcuts") {
+                Button("All conversations", systemImage: ReaderDestination.conversations.symbol) { scene.showInbox() }
+                    .accessibilityIdentifier("destination.conversations")
+                if !browser.isCodes {
+                    Button("Codes", systemImage: ReaderDestination.codes.symbol) { scene.navigate(to: .codes) }
+                        .accessibilityIdentifier("destination.codes")
+                }
+            }
+            Menu("SIM cards", systemImage: "simcard") {
+                Button("All lines") { browser.chooseSource("") }
+                ForEach(store.sourceDevices) { device in
+                    Menu(device.name) {
+                        SourceChoices(browser: browser, device: device)
+                    }
+                }
+            }
+            .accessibilityIdentifier("filters.lines")
+            if !browser.isCodes {
+                Menu("Category", systemImage: "tag") {
+                    CategoryChoices(browser: browser, sidebar: false)
+                }
+                .accessibilityIdentifier("filters.categories")
+            }
+            Button("Exact sender…", systemImage: "person") {
+                browser.senderDraft = browser.scope.query.sender
+            }
+            .accessibilityIdentifier("filters.editSender")
+            if browser.hasFilters {
+                Button("Clear filters", systemImage: "xmark.circle") { browser.clearFilters() }
+                    .accessibilityIdentifier("filters.clear")
+            }
+        } label: {
+            Label("Filter messages", systemImage: browser.hasFilters
+                  ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .accessibilityIdentifier("filters.open")
+    }
+}
+
+struct SourceChoices: View {
+    @Environment(ReaderStore.self) private var store
+    @Environment(ReaderScene.self) private var scene
+    let browser: BrowserState
+    let device: Device
+
+    var body: some View {
+        choice("", title: String(localized: "All messages from this phone"))
+        ForEach(store.lines(on: device.id), id: \.phone) { line in
+            choice(line.phone, title: store.lineName(line.phone, on: device.id))
+        }
+    }
+
+    private func choice(_ phone: String, title: String) -> some View {
+        let query = browser.scope.query
+        let selected = scene.destination == browser.destination && query.device == device.id && query.sim == phone
+        return Button {
+            scene.destination = browser.destination
+            browser.chooseSource(device.id, line: phone)
+        } label: {
+            Label(title, systemImage: selected ? "checkmark" : (phone.isEmpty ? "rectangle.portrait" : "simcard"))
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(phone.isEmpty ? "filters.device" : "filters.line")
+    }
+}
+
+struct CategoryChoices: View {
+    @Environment(ReaderStore.self) private var store
+    @Environment(ReaderScene.self) private var scene
+    let browser: BrowserState
+    let sidebar: Bool
+
+    var body: some View {
+        ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
+            let selected = scene.destination == browser.destination && browser.scope.query.group == group.rawValue
+            Button {
+                scene.destination = browser.destination
+                browser.chooseGroup(group)
+            } label: {
+                Label(title(group), systemImage: selected ? "checkmark" : "tag")
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("filters.category.\(group == .all ? "all" : group.rawValue)")
+        }
+    }
+
+    private func title(_ group: MessageGroup) -> String {
+        let key = group == .all ? "all" : group.rawValue
+        let title = group == .otp ? String(localized: "Code messages") : group.title
+        guard !sidebar, let request = browser.countRequest(identity: store.identity, revision: store.revision, online: store.online),
+              request == browser.totalsKey, let count = browser.totals[key] else { return title }
+        return String(localized: "\(title) · Total messages: \(count)")
+    }
+}
+
+private struct SenderFilterEditor: View {
+    @Bindable var browser: BrowserState
+    @FocusState private var focused: Bool
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Source", selection: $browser.filterDraft.device) {
-                        Text("All phones").tag("")
-                        ForEach(store.sourceDevices) { device in
-                            Text(verbatim: device.name).tag(device.id)
-                        }
-                    }
-                    .onChange(of: browser.filterDraft.device) {
-                        if !phones.contains(browser.filterDraft.sim) { browser.filterDraft.sim = "" }
-                    }
-                    Picker("Line", selection: $browser.filterDraft.sim) {
-                        Text("All lines").tag("")
-                        ForEach(phones, id: \.self) { phone in
-                            let source = browser.filterDraft.device
-                            Text(verbatim: source.isEmpty ? phone : store.lineName(phone, on: source))
-                                .tag(phone)
-                        }
-                    }
-                    TextField("Exact sender or service ID", text: $browser.filterDraft.sender)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("filters.sender")
+                    TextField("Exact sender or service ID", text: Binding(
+                        get: { browser.senderDraft ?? "" },
+                        set: { if browser.senderDraft != nil { browser.senderDraft = $0 } }
+                    ))
+                    .focused($focused)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("filters.sender")
+                    .onSubmit { browser.applySender() }
                 } footer: {
-                    Text("Filters and text searches go to your Hub. Counts refer to messages, including messages on other pages.")
-                }
-                if !browser.isCodes {
-                    Section("Category") {
-                        Picker("Category", selection: $browser.filterDraft.group) {
-                            ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
-                                let key = group == .all ? "all" : group.rawValue
-                                if let count = counts[key] {
-                                    Text(verbatim: "\(group.title) · \(count.formatted())").tag(group.rawValue)
-                                } else {
-                                    Text(verbatim: group.title).tag(group.rawValue)
-                                }
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    }
-                }
-                Button("Clear filters") {
-                    browser.filterDraft = MessageQuery(q: browser.filterDraft.q, group: browser.isCodes ? "otp" : "")
+                    Text("Search terms are sent to your Hub.")
                 }
             }
-            .task(id: countQuery) {
-                let request = countQuery
-                counts = [:]
-                guard store.online, !browser.isCodes else { return }
-                do {
-                    try await Task.sleep(for: .milliseconds(300))
-                    let result = try await store.counts(request)
-                    if !Task.isCancelled, countQuery == request { counts = result }
-                } catch {
-                    // Counts are optional. The main query reports connection errors.
-                }
-            }
-            .navigationTitle("Filter messages")
+            .navigationTitle("Exact sender or service ID")
             .navigationBarTitleDisplayMode(.inline)
-            .scrollDismissesKeyboard(.interactively)
+            .onAppear { focused = true }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel") { browser.senderDraft = nil }
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("filters.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        browser.scope.query = browser.filterDraft
-                        browser.thread = nil
-                        dismiss()
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("filters.apply")
+                    Button("Done") { browser.applySender() }
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("filters.apply")
                 }
             }
         }

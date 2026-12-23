@@ -348,10 +348,10 @@ final class PresentationTests: XCTestCase {
         let store = PageFixture()
         store.results = [.success(page([sample(140)]))]
         await scene.inbox.rows.load(scene.inbox.scope, from: store)
-        scene.inbox.showingFilter = true
+        scene.inbox.senderDraft = "draft"
         scene.inbox.select(sample(140))
         scene.showInbox()
-        XCTAssertFalse(scene.inbox.showingFilter)
+        XCTAssertNil(scene.inbox.senderDraft)
         XCTAssertNil(scene.inbox.thread)
         XCTAssertEqual(scene.inbox.rows.items.map(\.id), [140])
         scene.showSource("phone-a", line: "Home")
@@ -385,5 +385,95 @@ final class PresentationTests: XCTestCase {
         right.showInbox()
         XCTAssertNil(right.visiblePeer)
         XCTAssertEqual(left.visiblePeer, "DEMO")
+    }
+
+    @MainActor
+    func testCompactNavigationPreservesScopeAndThreadAcrossLayoutChanges() {
+        let scene = ReaderScene(id: UUID())
+        XCTAssertEqual(scene.compactPath, [])
+        scene.inbox.scope.query.q = "demo"
+        scene.inbox.anchor = 91
+        scene.navigate(to: .codes)
+        let thread = ThreadState(sender: "DEMO", filter: scene.codes.scope.query)
+        scene.codes.thread = thread
+        thread.anchor = 44
+        XCTAssertEqual(scene.compactPath, [.codes, .codeThread])
+        scene.pop(to: scene.compactPath)
+        XCTAssertTrue(scene.codes.thread === thread)
+        XCTAssertEqual(scene.codes.thread?.anchor, 44)
+        scene.pop(to: [.codes])
+        XCTAssertNil(scene.codes.thread)
+        scene.pop(to: [])
+        XCTAssertEqual(scene.destination, .conversations)
+        XCTAssertEqual(scene.inbox.scope.query.q, "demo")
+        XCTAssertEqual(scene.inbox.anchor, 91)
+        scene.settingsPresented = true
+        XCTAssertEqual(scene.compactPath, [.settings])
+        scene.pop(to: [])
+        XCTAssertFalse(scene.settingsPresented)
+        XCTAssertEqual(scene.inbox.anchor, 91)
+    }
+
+    @MainActor
+    func testSourceDetailAndCodeCategoryRemainDistinctFromCodesShortcut() {
+        let scene = ReaderScene(id: UUID())
+        scene.navigate(to: .sources)
+        scene.selectedSource = "phone-a"
+        XCTAssertEqual(scene.compactPath, [.sources, .sourceDetail])
+        scene.showSource("phone-a", line: "Home")
+        XCTAssertTrue(scene.compactPath.isEmpty)
+        scene.inbox.chooseGroup(.otp)
+        scene.open(sender: "DEMO", messageID: 101, filter: scene.inbox.scope.query)
+        XCTAssertEqual(scene.compactPath, [.inboxThread])
+        XCTAssertEqual(scene.inbox.thread?.filter, MessageQuery(sim: "Home", device: "phone-a", group: "otp"))
+        scene.settingsPresented = true
+        XCTAssertNil(scene.visiblePeer)
+        scene.pop(to: [.inboxThread])
+        XCTAssertEqual(scene.visiblePeer, "DEMO")
+    }
+
+    @MainActor
+    func testFilterCompositionAndClearPreserveSearchAndResultType() {
+        let browser = BrowserState(.conversations)
+        browser.scope.query.q = "demo"
+        browser.scope.result = .messages
+        browser.chooseGroup(.personal)
+        browser.chooseSource("phone-a", line: "Home")
+        browser.senderDraft = "cancelled"
+        browser.senderDraft = nil
+        XCTAssertEqual(browser.scope.query.sender, "")
+        browser.senderDraft = " DEMO "
+        browser.applySender()
+        XCTAssertEqual(browser.scope.query, MessageQuery(q: "demo", sim: "Home", device: "phone-a", sender: "DEMO", group: "personal"))
+        browser.chooseSource("phone-b")
+        XCTAssertEqual(browser.scope.query.sim, "")
+        browser.chooseSource("phone-b", line: "Home")
+        XCTAssertEqual(browser.scope.query.device, "phone-b")
+        browser.clearFilters()
+        XCTAssertEqual(browser.scope.query, MessageQuery(q: "demo"))
+        XCTAssertEqual(browser.scope.result, .messages)
+        XCTAssertFalse(browser.hasFilters)
+        let codes = BrowserState(.codes)
+        codes.chooseGroup(.all)
+        codes.chooseSource("phone-a")
+        codes.clearFilters()
+        XCTAssertEqual(codes.scope, BrowserState.initial(.codes))
+        XCTAssertFalse(codes.hasFilters)
+    }
+
+    @MainActor
+    func testTotalsExcludeGroupAndLocalContactAndInvalidateOnScopeOrIdentityChange() throws {
+        let browser = BrowserState(.conversations)
+        let identity = UUID()
+        let first = try XCTUnwrap(browser.countRequest(identity: identity, revision: 1, online: true))
+        browser.chooseGroup(.otp)
+        XCTAssertEqual(first, browser.countRequest(identity: identity, revision: 1, online: true))
+        XCTAssertNotEqual(first, browser.countRequest(identity: UUID(), revision: 1, online: true))
+        XCTAssertNotEqual(first, browser.countRequest(identity: identity, revision: 2, online: true))
+        browser.chooseSource("phone-a")
+        XCTAssertNotEqual(first, browser.countRequest(identity: identity, revision: 1, online: true))
+        XCTAssertNil(browser.countRequest(identity: identity, revision: 1, online: false))
+        browser.pick(try XCTUnwrap(LocalNumber(name: "Demo", number: "12345678901")))
+        XCTAssertNil(browser.countRequest(identity: identity, revision: 1, online: true))
     }
 }

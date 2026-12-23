@@ -44,9 +44,12 @@ private struct Workspace: View {
             )
             Group {
                 if layout == .compact {
-                    tabs
+                    stack
                 } else {
                     split
+                        .sheet(isPresented: $scene.settingsPresented) {
+                            NavigationStack { SettingsView(presentedAsSheet: true) }
+                        }
                 }
             }
             .onChange(of: layout, initial: true) { _, layout in
@@ -54,12 +57,13 @@ private struct Workspace: View {
                 compactColumn = scene.hasDetail ? .detail : .content
             }
         }
-        .sheet(isPresented: $scene.settingsPresented) { SettingsView() }
         .onChange(of: initialRoute, initial: true) { _, id in
             guard let id, let route = store.consumeRoute(id) else { return }
-            scene.open(sender: route.sender, messageID: route.messageID, filter: route.filter)
+            scene.open(sender: route.sender, messageID: route.messageID, filter: route.filter, origin: route.destination)
         }
-        .onChange(of: store.openInbox) { scene.showInbox() }
+        .onChange(of: store.openInbox) { _, request in
+            if store.consumeInbox(request, in: scene.id) { scene.showInbox() }
+        }
         .onChange(of: scene.visiblePeer, initial: true) { _, peer in
             compactColumn = scene.hasDetail ? .detail : .content
             store.showing(peer, sceneID: scene.id)
@@ -79,43 +83,21 @@ private struct Workspace: View {
         }
     }
 
-    private var tabs: some View {
-        TabView(selection: $scene.destination) {
-            browserStack(scene.inbox)
-                .tabItem { destinationLabel(.conversations) }
-                .badge(Int(clamping: store.me?.unreadCount ?? 0))
-                .tag(ReaderDestination.conversations)
-            browserStack(scene.codes)
-                .tabItem { destinationLabel(.codes) }
-                .tag(ReaderDestination.codes)
-            NavigationStack {
-                SourceList()
-                    .navigationDestination(
-                        isPresented: Binding(
-                            get: { scene.selectedSource != nil },
-                            set: { if !$0 { scene.selectedSource = nil } }
-                        )
-                    ) {
+    private var stack: some View {
+        NavigationStack(path: Binding(get: { scene.compactPath }, set: { scene.pop(to: $0) })) {
+            BrowserView(browser: scene.inbox)
+                .navigationDestination(for: CompactRoute.self) { route in
+                    switch route {
+                    case .codes: BrowserView(browser: scene.codes)
+                    case .sources: SourceList()
+                    case .sourceDetail:
                         if let id = scene.selectedSource { SourceDetail(deviceID: id) }
-                    }
-            }
-            .tabItem { destinationLabel(.sources) }
-            .tag(ReaderDestination.sources)
-        }
-    }
-
-    private func browserStack(_ browser: BrowserState) -> some View {
-        NavigationStack {
-            BrowserView(browser: browser)
-                .navigationDestination(
-                    isPresented: Binding(
-                        get: { browser.thread != nil },
-                        set: { if !$0 { browser.thread = nil } }
-                    )
-                ) {
-                    if let thread = browser.thread {
-                        ThreadView(thread: thread)
-                            .id(ObjectIdentifier(thread))
+                    case .settings: SettingsView()
+                    case .inboxThread, .codeThread:
+                        if let thread = (route == .codeThread ? scene.codes : scene.inbox).thread {
+                            ThreadView(thread: thread)
+                                .id(ObjectIdentifier(thread))
+                        }
                     }
                 }
         }
@@ -123,30 +105,7 @@ private struct Workspace: View {
 
     private var split: some View {
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
-            List(
-                selection: Binding<ReaderDestination?>(
-                    get: { scene.destination },
-                    set: { if let destination = $0 { scene.destination = destination } }
-                )
-            ) {
-                ForEach(ReaderDestination.allCases, id: \.self) { destination in
-                    NavigationLink(value: destination) { destinationLabel(destination) }
-                        .badge(destination == .conversations ? Int(clamping: store.me?.unreadCount ?? 0) : 0)
-                }
-                if !store.sourceDevices.isEmpty {
-                    Section("Filter by source") {
-                        ForEach(store.sourceDevices) { device in
-                            Button {
-                                scene.showSource(device.id)
-                            } label: {
-                                Label(device.name, systemImage: "simcard")
-                            }
-                        }
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationTitle("Hongshu")
+            ReaderSidebar()
             .navigationSplitViewColumnWidth(min: 190, ideal: typeSize.isAccessibilitySize ? 280 : 230, max: 330)
         } content: {
             Group {
@@ -177,9 +136,50 @@ private struct Workspace: View {
         .navigationSplitViewStyle(.balanced)
     }
 
-    private func destinationLabel(_ item: ReaderDestination) -> some View {
-        Label(item.title, systemImage: item.symbol)
-            .accessibilityIdentifier("destination.\(item.rawValue)")
+}
+
+private struct ReaderSidebar: View {
+    @Environment(ReaderStore.self) private var store
+    @Environment(ReaderScene.self) private var scene
+
+    var body: some View {
+        List {
+            Section("Shortcuts") {
+                ForEach(ReaderDestination.allCases, id: \.self) { item in
+                    let selected = item == scene.destination && (item != .conversations || !scene.inbox.scope.filtered)
+                    Button {
+                        scene.navigate(to: item)
+                    } label: {
+                        Label(item.shortcut, systemImage: item.symbol)
+                    }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("sidebar.\(item.rawValue)")
+                    .badge(item == .conversations && store.online ? Int(clamping: store.me?.unreadCount ?? 0) : 0)
+                }
+                if store.pendingReads > 0 {
+                    Text("Pending read updates · \(store.pendingReads)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if !store.sourceDevices.isEmpty {
+                Section("SIM cards") {
+                    ForEach(store.sourceDevices) { device in
+                        DisclosureGroup {
+                            SourceChoices(browser: scene.inbox, device: device)
+                        } label: {
+                            Label(device.name, systemImage: "rectangle.portrait")
+                        }
+                    }
+                }
+            }
+            Section("Category") {
+                CategoryChoices(browser: scene.inbox, sidebar: true)
+            }
+            Section { SettingsButton() }
+        }
+        .listStyle(.sidebar)
+        .navigationTitle("Hongshu")
     }
 }
 

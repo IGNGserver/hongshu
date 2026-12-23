@@ -12,6 +12,8 @@ enum ReaderDestination: String, CaseIterable {
         }
     }
 
+    var shortcut: String { self == .conversations ? String(localized: "All conversations") : title }
+
     var symbol: String {
         switch self {
         case .conversations: "bubble.left.and.bubble.right"
@@ -241,15 +243,22 @@ final class BrowserState {
     let rows = PagedReader()
     var scope: SearchScope {
         didSet {
-            if oldValue != scope { rows.cancel() }
+            guard oldValue != scope else { return }
+            rows.cancel()
+            thread = nil
+            anchor = nil
+            highlightedID = nil
+            senderDraft = nil
         }
     }
     var thread: ThreadState?
     var anchor: Int64?
     var highlightedID: Int64?
     var searchPresented = false
-    var filterDraft = MessageQuery()
-    var showingFilter = false
+    var senderDraft: String?
+    var totals: [String: Int64] = [:]
+    var totalsKey: CountRequest?
+
     var pickingContact = false
     var invalidNumber = false
     var localNumber: LocalNumber?
@@ -267,14 +276,45 @@ final class BrowserState {
 
     var isCodes: Bool { destination == .codes }
 
+    var hasFilters: Bool {
+        var query = scope.query
+        if isCodes { query.group = "" }
+        return query.hasFilters
+    }
+
+    func clearFilters() {
+        scope.query = MessageQuery(q: scope.query.q, group: isCodes ? "otp" : "")
+    }
+
+    func chooseSource(_ device: String, line: String = "") {
+        var next = scope
+        next.local = nil
+        next.query.device = device
+        next.query.sim = device.isEmpty ? "" : line
+        scope = next
+    }
+
+    func chooseGroup(_ group: MessageGroup) {
+        guard !isCodes else { return }
+        var next = scope
+        next.local = nil
+        next.query.group = group.rawValue
+        scope = next
+    }
+
+    func applySender() {
+        guard let senderDraft else { return }
+        scope.query.sender = senderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.senderDraft = nil
+    }
+
     func reset() {
         let initial = Self.initial(destination)
         if scope != initial { rows.clear() }
         scope = initial
         searchPresented = false
-        showingFilter = false
+        senderDraft = nil
         pickingContact = false
-        filterDraft = MessageQuery()
         highlightedID = nil
         thread = nil
         anchor = nil
@@ -308,6 +348,12 @@ final class BrowserState {
     }
 }
 
+// Only the kind of screen participates in navigation. All private selection
+// data stays in this window's browser and thread objects.
+enum CompactRoute: Hashable {
+    case codes, sources, sourceDetail, inboxThread, codeThread, settings
+}
+
 @MainActor @Observable
 final class ReaderScene {
     let id: UUID
@@ -320,12 +366,55 @@ final class ReaderScene {
 
     init(id: UUID) { self.id = id }
 
+    var compactPath: [CompactRoute] {
+        var path: [CompactRoute] = []
+        switch destination {
+        case .codes:
+            path.append(.codes)
+            if codes.thread != nil { path.append(.codeThread) }
+        case .sources:
+            path.append(.sources)
+            if selectedSource != nil { path.append(.sourceDetail) }
+        case .conversations:
+            if inbox.thread != nil { path.append(.inboxThread) }
+        }
+        if settingsPresented { path.append(.settings) }
+        return path
+    }
+
+    // Only completed back navigation writes a shorter prefix. A layout
+    // change or cancelled interactive pop must never rebuild the thread.
+    func pop(to path: [CompactRoute]) {
+        let current = compactPath
+        guard current.starts(with: path), path.count < current.count else { return }
+        for route in current.dropFirst(path.count).reversed() {
+            switch route {
+            case .settings: settingsPresented = false
+            case .codeThread: codes.thread = nil
+            case .inboxThread: inbox.thread = nil
+            case .sourceDetail: selectedSource = nil
+            case .codes, .sources: destination = .conversations
+            }
+        }
+    }
+
+    func navigate(to destination: ReaderDestination) {
+        switch destination {
+        case .conversations: showInbox()
+        case .codes: self.destination = .codes
+        case .sources:
+            selectedSource = nil
+            self.destination = .sources
+        }
+    }
+
     var hasDetail: Bool {
-        destination == .sources ? selectedSource != nil : visiblePeer != nil
+        destination == .sources ? selectedSource != nil : (destination == .codes ? codes : inbox).thread != nil
     }
 
     var visiblePeer: String? {
-        switch destination {
+        guard !settingsPresented else { return nil }
+        return switch destination {
         case .conversations: inbox.thread?.sender
         case .codes: codes.thread?.sender
         case .sources: nil
@@ -335,13 +424,16 @@ final class ReaderScene {
     func showInbox() {
         destination = .conversations
         settingsPresented = false
+        codes.senderDraft = nil
+        codes.pickingContact = false
         inbox.reset()
     }
 
-    func open(sender: String, messageID: Int64?, filter: MessageQuery) {
-        let browser = filter.group == "otp" ? codes : inbox
+    func open(sender: String, messageID: Int64?, filter: MessageQuery, origin: ReaderDestination = .conversations) {
+        let browser = origin == .codes ? codes : inbox
         destination = browser.destination
         browser.scope.query = filter
+        if browser.isCodes { browser.scope.query.group = "otp" }
         browser.thread = ThreadState(sender: sender, filter: filter, focusID: messageID)
     }
 
