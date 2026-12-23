@@ -14,6 +14,11 @@ enum ReaderDestination: String, CaseIterable {
 
     var shortcut: String { self == .conversations ? String(localized: "All conversations") : title }
 
+    func unreadBadge(online: Bool, globalUnread: Int64?) -> Int? {
+        guard self == .conversations, online, let globalUnread, globalUnread > 0 else { return nil }
+        return Int(clamping: globalUnread)
+    }
+
     var symbol: String {
         switch self {
         case .conversations: "bubble.left.and.bubble.right"
@@ -249,6 +254,7 @@ final class BrowserState {
             anchor = nil
             highlightedID = nil
             senderDraft = nil
+            categoryRemoved = false
         }
     }
     var thread: ThreadState?
@@ -256,6 +262,7 @@ final class BrowserState {
     var highlightedID: Int64?
     var searchPresented = false
     var senderDraft: String?
+    private(set) var categoryRemoved = false
     var totals: [String: Int64] = [:]
     var totalsKey: CountRequest?
 
@@ -302,6 +309,19 @@ final class BrowserState {
         scope = next
     }
 
+    func reconcileCategory(aiEnabled: Bool) {
+        let allowed = MessageGroup.allowed(ai: aiEnabled)
+        if !allowed.contains(where: { $0.rawValue == scope.query.group }) {
+            removeUnavailableCategory()
+        }
+    }
+
+    func removeUnavailableCategory() {
+        guard !isCodes, !scope.query.group.isEmpty else { return }
+        scope.query.group = ""
+        categoryRemoved = true
+    }
+
     func applySender() {
         guard let senderDraft else { return }
         scope.query.sender = senderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -313,6 +333,7 @@ final class BrowserState {
         if scope != initial { rows.clear() }
         scope = initial
         searchPresented = false
+        categoryRemoved = false
         senderDraft = nil
         pickingContact = false
         highlightedID = nil

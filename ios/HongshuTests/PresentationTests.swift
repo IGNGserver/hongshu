@@ -461,6 +461,46 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(codes.hasFilters)
     }
 
+    func testOnlyOnlineInboxUsesGlobalUnread() {
+        let inbox = ReaderDestination.conversations
+        XCTAssertEqual(inbox.unreadBadge(online: true, globalUnread: 4), 4)
+        XCTAssertNil(inbox.unreadBadge(online: true, globalUnread: nil))
+        XCTAssertNil(inbox.unreadBadge(online: false, globalUnread: 4))
+        XCTAssertNil(inbox.unreadBadge(online: true, globalUnread: 0))
+        XCTAssertNil(ReaderDestination.codes.unreadBadge(online: true, globalUnread: 4))
+        XCTAssertNil(ReaderDestination.sources.unreadBadge(online: true, globalUnread: 4))
+    }
+
+    @MainActor
+    func testCapabilityChangeDropsOnlyUnsupportedCategoryWhileInboxIsHidden() {
+        let scene = ReaderScene(id: UUID())
+        let inbox = scene.inbox
+        let query = MessageQuery(q: "demo", sim: "Home", device: "phone-a", sender: "DEMO")
+        inbox.scope.query = query
+        inbox.chooseGroup(.personal)
+        inbox.thread = ThreadState(sender: "DEMO", filter: inbox.scope.query)
+        inbox.senderDraft = "draft"
+        inbox.anchor = 42
+        scene.navigate(to: .sources)
+        inbox.reconcileCategory(aiEnabled: true)
+        XCTAssertNotNil(inbox.thread)
+        XCTAssertFalse(inbox.categoryRemoved)
+        inbox.reconcileCategory(aiEnabled: false)
+        XCTAssertEqual(scene.destination, .sources)
+        XCTAssertEqual(inbox.scope.query, query)
+        XCTAssertTrue(inbox.categoryRemoved)
+        XCTAssertNil(inbox.senderDraft)
+        XCTAssertNil(inbox.thread)
+        XCTAssertNil(inbox.anchor)
+        inbox.chooseGroup(.other)
+        XCTAssertFalse(inbox.categoryRemoved)
+        inbox.reconcileCategory(aiEnabled: true)
+        XCTAssertEqual(inbox.scope.query, query)
+        XCTAssertTrue(inbox.categoryRemoved)
+        scene.codes.removeUnavailableCategory()
+        XCTAssertEqual(scene.codes.scope.query.group, "otp")
+    }
+
     @MainActor
     func testTotalsExcludeGroupAndLocalContactAndInvalidateOnScopeOrIdentityChange() throws {
         let browser = BrowserState(.conversations)

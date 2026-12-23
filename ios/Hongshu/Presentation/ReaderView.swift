@@ -61,6 +61,10 @@ private struct Workspace: View {
             guard let id, let route = store.consumeRoute(id) else { return }
             scene.open(sender: route.sender, messageID: route.messageID, filter: route.filter, origin: route.destination)
         }
+        .onChange(of: store.me?.aiEnabled, initial: true) { _, enabled in
+            // The inbox may be off screen while Sources or Codes is visible.
+            if let enabled { scene.inbox.reconcileCategory(aiEnabled: enabled) }
+        }
         .onChange(of: store.openInbox) { _, request in
             if store.consumeInbox(request, in: scene.id) { scene.showInbox() }
         }
@@ -154,7 +158,7 @@ private struct ReaderSidebar: View {
                     }
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("sidebar.\(item.rawValue)")
-                    .badge(item == .conversations && store.online ? Int(clamping: store.me?.unreadCount ?? 0) : 0)
+                    .badge(item.unreadBadge(online: store.online, globalUnread: store.me?.unreadCount) ?? 0)
                 }
                 if store.pendingReads > 0 {
                     Text("Pending read updates · \(store.pendingReads)")

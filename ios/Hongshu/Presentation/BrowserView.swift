@@ -110,14 +110,7 @@ struct BrowserView: View {
             guard request == browser.scope else { return }
             await rows.load(request, from: store)
             guard !Task.isCancelled else { return }
-            if rows.groupUnavailable { browser.chooseGroup(.all) }
-        }
-        .onChange(of: store.me?.aiEnabled, initial: true) { _, enabled in
-            let valid = MessageGroup.allowed(ai: enabled == true)
-            if !valid.contains(where: { $0.rawValue == browser.scope.query.group }) {
-                browser.scope.query.group = ""
-                browser.thread = nil
-            }
+            if request == browser.scope, rows.groupUnavailable { browser.removeUnavailableCategory() }
         }
         .onChange(of: selectedID, initial: true) { _, id in
             if !compact { browser.highlightedID = id }
@@ -240,6 +233,11 @@ struct BrowserView: View {
     }
 
     @ViewBuilder private var status: some View {
+        if browser.categoryRemoved {
+            Label("This category is unavailable. Its filter was removed.", systemImage: "info.circle")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
         if rows.cached || !store.online {
             Label("Only cached messages are available", systemImage: "wifi.slash")
                 .font(.subheadline)

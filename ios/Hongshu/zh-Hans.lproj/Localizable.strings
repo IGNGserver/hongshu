@@ -73,8 +73,8 @@
 "Expired" = "已过期";
 "Expires %@" = "%@ 到期";
 "Expiry unknown" = "有效期未知";
-"All categories" = "全部类别";
-"Other" = "其他";
+"All categories" = "全部短信";
+"Other" = "其他短信";
 "Personal" = "个人";
 "Notifications" = "通知";
 "Promotions" = "推广";
@@ -84,7 +84,7 @@
 "All phones" = "全部手机";
 "Line" = "手机卡";
 "All lines" = "全部手机卡";
-"Exact sender or service ID" = "完整的对端号码或服务标识";
+"Exact sender or service ID" = "精确对端";
 "Filters and text searches go to your Hub. Counts refer to messages, including messages on other pages." = "筛选条件和搜索词将发送到中枢。数量按短信统计，包含其他分页。";
 "Category" = "类别";
 "Cancel" = "取消";
@@ -92,7 +92,7 @@
 "Selected message" = "选中的短信";
 "This result is outside the latest page of messages." = "这条短信不在最近一页中。";
 "Show recent messages" = "查看最近的短信";
-"Mark as read through this message" = "将此条及之前的短信标为已读";
+"Mark as read through this message" = "标记至此为已读";
 "View full conversation" = "查看完整会话";
 "Refresh" = "刷新";
 "Conversation actions" = "会话操作";
@@ -225,7 +225,7 @@
 "Copy text" = "复制文本";
 "Today" = "今天";
 "Conversation information" = "会话信息";
-"Jump to latest" = "跳至最新";
+"Jump to latest" = "回到最新";
 "Privacy" = "隐私";
 "Local storage" = "本机存储";
 "Display and feedback" = "显示与反馈";
@@ -239,3 +239,4 @@
 "Testing…" = "正在测试…";
 "Signing in…" = "正在登录…";
 "Clear search" = "清除搜索";
+"This category is unavailable. Its filter was removed." = "所选类别已不可用，已移除该类别筛选。";
