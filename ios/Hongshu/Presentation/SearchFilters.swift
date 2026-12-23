@@ -105,10 +105,17 @@ struct MessageFilterMenu: View {
             }
             .accessibilityIdentifier("filters.lines")
             if !browser.isCodes {
-                Menu("Category", systemImage: "tag") {
-                    CategoryChoices(browser: browser, sidebar: false)
+                if store.me?.aiEnabled == true {
+                    Menu("Category", systemImage: "tag") {
+                        CategoryChoices(browser: browser, sidebar: false)
+                    }
+                    .accessibilityIdentifier("filters.categories")
+                } else {
+                    // The three standard choices fit in the primary menu.
+                    Section("Category") {
+                        CategoryChoices(browser: browser, sidebar: false)
+                    }
                 }
-                .accessibilityIdentifier("filters.categories")
             }
             Button("Exact sender…", systemImage: "person") {
                 browser.senderDraft = browser.scope.query.sender
@@ -162,14 +169,13 @@ struct CategoryChoices: View {
     var body: some View {
         ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
             let selected = scene.destination == browser.destination && browser.scope.query.group == group.rawValue
-            Button {
+            let key = group == .all ? "all" : group.rawValue
+            Button(title(group), systemImage: selected ? "checkmark" : "tag") {
                 scene.destination = browser.destination
                 browser.chooseGroup(group)
-            } label: {
-                Label(title(group), systemImage: selected ? "checkmark" : "tag")
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("filters.category.\(group == .all ? "all" : group.rawValue)")
+            .accessibilityIdentifier("\(sidebar ? "sidebar" : "filters").category.\(key)")
         }
     }
 

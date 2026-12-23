@@ -73,10 +73,9 @@ final class ReaderUITests: XCTestCase {
         let filter = app.buttons["filters.open"].firstMatch
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         filter.tap()
-        let categories = app.buttons["filters.categories"].firstMatch
-        XCTAssertTrue(categories.waitForExistence(timeout: 5))
-        categories.tap()
-        let codesOnly = app.buttons["filters.category.otp"].firstMatch
+        // The fixture has no AI categories. Exercise the direct menu choice,
+        // never the similarly named iPad sidebar or the independent Codes browser.
+        let codesOnly = app.descendants(matching: .any)["filters.category.otp"].firstMatch
         XCTAssertTrue(codesOnly.waitForExistence(timeout: 5))
         codesOnly.tap()
         XCTAssertTrue(normal.waitForNonExistence(timeout: 10))
