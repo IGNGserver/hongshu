@@ -19,7 +19,7 @@ struct SenderAvatar: View {
     }
 
     var body: some View {
-        let diameter = compact ? min(32, size * 0.625) : min(60, size)
+        let diameter = compact ? min(32, size * 0.625) : min(48, max(44, size))
         Group {
             if let letter = Self.monogram(title) {
                 Text(verbatim: letter)
@@ -32,7 +32,7 @@ struct SenderAvatar: View {
         .minimumScaleFactor(0.6)
         .frame(width: diameter, height: diameter)
         .foregroundStyle(.primary)
-        .background(color.opacity(0.18), in: Circle())
+        .background(color.opacity(0.14), in: Circle())
         .accessibilityHidden(true)
     }
 }

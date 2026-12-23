@@ -82,14 +82,14 @@ struct ConversationRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(large ? 4 : 2)
                 if let source {
-                    Label(source, systemImage: "simcard")
+                    Text(verbatim: source)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(large ? nil : 1)
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
