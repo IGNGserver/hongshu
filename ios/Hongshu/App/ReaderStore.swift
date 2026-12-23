@@ -22,6 +22,13 @@ final class ReaderStore {
     var revision = 0
     var suggestion: Message?
     var openInbox = UUID()
+    @ObservationIgnored private var consumedInbox: UUID?
+
+    func consumeInbox(_ request: UUID, in scene: UUID) -> Bool {
+        guard openInbox == request, consumedInbox != request, activeScenes.last == scene else { return false }
+        consumedInbox = request
+        return true
+    }
     var appearance: ReaderAppearance {
         didSet { defaults.set(appearance.rawValue, forKey: "appearance") }
     }
@@ -69,7 +76,7 @@ final class ReaderStore {
     var inboxRequested = false
     var constrained = false
     var reachable = true
-    @ObservationIgnored var routes = [UUID: (sender: String, messageID: Int64?, filter: MessageQuery)]()
+    @ObservationIgnored var routes = [UUID: (sender: String, messageID: Int64?, filter: MessageQuery, destination: ReaderDestination)]()
     @ObservationIgnored var working = false
     @ObservationIgnored var authenticating = false
     @ObservationIgnored var dirty = false
@@ -309,14 +316,15 @@ final class ReaderStore {
                                        reads: state.reads, pending: state.point.pending)
     }
 
-    func openRoute(sender: String, messageID: Int64?, filter: MessageQuery = MessageQuery()) -> UUID {
+    func openRoute(sender: String, messageID: Int64?, filter: MessageQuery = MessageQuery(),
+                   destination: ReaderDestination = .conversations) -> UUID {
         let id = UUID()
         if routes.count >= 16 { routes.removeAll() }
-        routes[id] = (sender, messageID, filter)
+        routes[id] = (sender, messageID, filter, destination)
         return id
     }
 
-    func consumeRoute(_ id: UUID) -> (sender: String, messageID: Int64?, filter: MessageQuery)? {
+    func consumeRoute(_ id: UUID) -> (sender: String, messageID: Int64?, filter: MessageQuery, destination: ReaderDestination)? {
         routes.removeValue(forKey: id)
     }
 
