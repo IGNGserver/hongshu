@@ -72,7 +72,23 @@ enum DesignMetrics {
     static let readingMaxWidth: CGFloat = 720
     static let wideMaxWidth: CGFloat = 1024
     static let cardRadius: CGFloat = 22
-    static let bubbleRadius: CGFloat = 18
+    static let bubbleRadius: CGFloat = 21
+    static let bubbleMaxWidth: CGFloat = 520
+    static let bubbleTailWidth: CGFloat = 6
+    static let bubbleHorizontalPadding: CGFloat = 14
+    static let bubbleVerticalPadding: CGFloat = 9
+    static let minimumHitSize: CGFloat = 44
+    static let primaryActionHeight: CGFloat = 50
+    static let secondaryActionHeight: CGFloat = 46
+    static let connectionMaxWidth: CGFloat = 540
+    static let spacing2: CGFloat = 2
+    static let spacing4: CGFloat = 4
+    static let spacing6: CGFloat = 6
+    static let spacing8: CGFloat = 8
+    static let spacing12: CGFloat = 12
+    static let spacing16: CGFloat = 16
+    static let spacing20: CGFloat = 20
+    static let spacing24: CGFloat = 24
     static let insetRadius: CGFloat = 12
 }
 
@@ -102,24 +118,6 @@ enum DesignBannerTone: Sendable {
         case .warning: "exclamationmark.circle.fill"
         case .success: "checkmark.circle.fill"
         }
-    }
-}
-
-struct DesignGlassGroup<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            GlassEffectContainer {
-                content()
-            }
-        } else {
-            content()
-        }
-        #else
-        content()
-        #endif
     }
 }
 
@@ -153,7 +151,10 @@ struct ConnectBrandHeader: View {
     }
 }
 
-struct SecretField: View {
+struct SecretField<Field: Hashable>: View {
+    @Environment(\.scenePhase) private var phase
+    let focus: FocusState<Field?>.Binding
+    let field: Field
     let title: LocalizedStringKey
     @Binding var text: String
     var submitLabel: SubmitLabel = .go
@@ -172,21 +173,32 @@ struct SecretField: View {
                     SecureField(title, text: $text)
                 }
             }
+            .focused(focus, equals: field)
+            .accessibilityLabel(Text(title))
             .textContentType(.password)
             .submitLabel(submitLabel)
             .onSubmit(onSubmit)
             .modifier(OptionalAccessibilityIdentifier(id: accessibilityIdentifier))
 
             Button {
+                let editing = focus.wrappedValue == field
                 revealed.toggle()
+                if editing {
+                    Task { @MainActor in
+                        if phase == .active { focus.wrappedValue = field }
+                    }
+                }
             } label: {
                 Image(systemName: revealed ? "eye.slash" : "eye")
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: DesignMetrics.minimumHitSize, minHeight: DesignMetrics.minimumHitSize)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(revealed ? Text("Hide password") : Text("Show password"))
+        }
+        .onChange(of: phase) {
+            if phase != .active { revealed = false }
         }
     }
 }
@@ -341,19 +353,6 @@ extension View {
     }
 
     @ViewBuilder
-    func designTextFieldStyle() -> some View {
-        #if compiler(>=6.4)
-        if #available(iOS 27, *) {
-            self.textFieldStyle(.bordered)
-        } else {
-            self.textFieldStyle(.roundedBorder)
-        }
-        #else
-        self.textFieldStyle(.roundedBorder)
-        #endif
-    }
-
-    @ViewBuilder
     func designChoicePicker(accessibilitySize: Bool) -> some View {
         if accessibilitySize {
             self.pickerStyle(.menu)
@@ -374,9 +373,9 @@ extension View {
         background(reduceTransparency ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(.bar))
     }
 
-    func designFormContainer() -> some View {
+    func designFormContainer(maxWidth: CGFloat = DesignMetrics.formMaxWidth) -> some View {
         self
-            .frame(maxWidth: DesignMetrics.formMaxWidth)
+            .frame(maxWidth: maxWidth)
             .frame(maxWidth: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
     }

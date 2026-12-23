@@ -28,11 +28,60 @@ final class ThemeTests: XCTestCase {
                 let rgb = color.resolve(in: environment)
                 return 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
             }
-            for background in [theme.outgoing, theme.pressed] {
+            for (background, foreground) in [(theme.outgoing, theme.onAccent),
+                                             (theme.pressed, theme.onAccent),
+                                             (theme.incoming, theme.onIncoming)] {
                 let a = luminance(background)
-                let b = luminance(theme.onAccent)
+                let b = luminance(foreground)
                 XCTAssertGreaterThan((max(a, b) + 0.05) / (min(a, b) + 0.05), 4.5)
             }
         }
+    }
+
+    func testDynamicButtonMetricsRemainAccessible() {
+        XCTAssertGreaterThanOrEqual(DesignMetrics.primaryActionHeight, 50)
+        XCTAssertGreaterThanOrEqual(DesignMetrics.secondaryActionHeight, 46)
+        XCTAssertGreaterThanOrEqual(DesignMetrics.minimumHitSize, 44)
+    }
+
+    func testProbeAndSignInAreMutuallyExclusive() {
+        var state = ConnectionPresentation()
+        state.origin = "invalid"
+        XCTAssertFalse(state.begin(.testing, hasPassword: false))
+        state.origin = "https://hub.example.com"
+        XCTAssertTrue(state.begin(.testing, hasPassword: false))
+        XCTAssertEqual(state.operation, .testing)
+        XCTAssertFalse(state.begin(.signingIn, hasPassword: true))
+        state.finish()
+        XCTAssertEqual(state.probe, .reachable)
+        XCTAssertTrue(state.begin(.signingIn, hasPassword: true))
+        XCTAssertFalse(state.begin(.testing, hasPassword: false))
+        state.finish(error: .invalidPassword)
+        XCTAssertEqual(state.signInError, .invalidPassword)
+        XCTAssertEqual(state.probe, .reachable)
+    }
+
+    func testProbeInvalidationAndFailure() {
+        var state = ConnectionPresentation()
+        state.origin = "https://hub.example.com"
+        XCTAssertTrue(state.begin(.testing, hasPassword: false))
+        state.finish()
+        state.origin = "https://other.example.com"
+        XCTAssertEqual(state.probe, .idle)
+        XCTAssertTrue(state.begin(.testing, hasPassword: false))
+        state.finish()
+        XCTAssertTrue(state.begin(.testing, hasPassword: false))
+        XCTAssertEqual(state.probe, .idle)
+        state.finish(error: .trust)
+        XCTAssertEqual(state.probe, .failed(.trust))
+        XCTAssertEqual(state.operation, .idle)
+    }
+
+    func testSignInDoesNotRequireSuccessfulProbe() {
+        var state = ConnectionPresentation()
+        state.origin = "https://hub.example.com"
+        XCTAssertFalse(state.begin(.signingIn, hasPassword: false))
+        XCTAssertTrue(state.begin(.signingIn, hasPassword: true))
+        XCTAssertEqual(state.operation, .signingIn)
     }
 }
