@@ -4,6 +4,7 @@ struct MessageInspector: View {
     @Environment(ReaderStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var links: [MessageLink] = []
     @State private var opening: MessageLink?
     let item: Message
@@ -38,7 +39,7 @@ struct MessageInspector: View {
                     }
                 }
             }
-            .task(id: item.analysis) {
+            .task(id: item) {
                 opening = nil
                 links = []
                 guard !item.containsCode, item.body.localizedCaseInsensitiveContains("https://") else { return }
@@ -72,6 +73,9 @@ struct MessageInspector: View {
                 }
             }
         }
+        .privacySensitive()
+        .presentationDetents(typeSize.isAccessibilitySize || links.count > 2 ? [.large] : [.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private nonisolated static func detectLinks(in text: String) -> [MessageLink] {

@@ -66,7 +66,9 @@ struct ThreadView: View {
                     if supportsWindows {
                         Button("Open in new window", systemImage: "macwindow.badge.plus") {
                             let target = thread.focusedMessage?.id ?? thread.anchor
-                            openWindow(value: store.openRoute(sender: thread.sender, messageID: target, filter: thread.filter))
+                            let route = store.openRoute(sender: thread.sender, messageID: target,
+                                                        filter: thread.filter, destination: scene.destination)
+                            openWindow(value: route)
                         }
                     }
                     Button("Refresh", systemImage: "arrow.clockwise") { retry += 1 }
@@ -87,14 +89,6 @@ struct ThreadView: View {
         .refreshable { await reload() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
             rows.updateGrouping()
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { thread.inspectID != nil },
-                set: { if !$0 { thread.inspectID = nil } }
-            )
-        ) {
-            inspectorContent
         }
         .confirmationDialog(
             "Update read status on every device?",
@@ -118,17 +112,6 @@ struct ThreadView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: readError ?? "")
-        }
-    }
-
-    @ViewBuilder private var inspectorContent: some View {
-        if let id = thread.inspectID,
-            let item = rows.items.first(where: { $0.id == id })
-                ?? thread.focusedMessage.flatMap({ $0.id == id ? $0 : nil })
-        {
-            MessageInspector(item: item)
-        } else {
-            ContentUnavailableView("Message unavailable", systemImage: "envelope")
         }
     }
 
@@ -163,14 +146,15 @@ struct ThreadView: View {
             }
             if !thread.fullThread {
                 ScopeLabel(query: thread.scope.query)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button("View full conversation") { thread.showFullThread() }
-                    .frame(minHeight: 44)
+                    .frame(minHeight: DesignMetrics.minimumHitSize)
                     .accessibilityIdentifier("thread.full")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.vertical, DesignMetrics.spacing4)
         .readerBarBackground(reduceTransparency: reduceTransparency)
     }
 
@@ -219,6 +203,17 @@ struct ThreadView: View {
     private func bubble(_ item: Message, group: MessageGrouping) -> some View {
         MessageBubble(item: item, group: group, selected: item.id == thread.focusID) {
             thread.inspectID = item.id
+        }
+        // Keep the presentation tied to its source row even as new pages arrive.
+        .popover(isPresented: Binding(
+            get: { thread.inspectID == item.id },
+            set: { if !$0 && thread.inspectID == item.id { thread.inspectID = nil } }
+        )) {
+            MessageInspector(item: item)
+                .presentationCompactAdaptation(.sheet)
+        }
+        .onDisappear {
+            if thread.inspectID == item.id { thread.inspectID = nil }
         }
     }
 }

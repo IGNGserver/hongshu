@@ -12,11 +12,11 @@ struct BubbleWidth: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = limit(for: proposal.width ?? DesignMetrics.bubbleMaxWidth)
-        return subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)) ?? .zero
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -36,6 +36,7 @@ struct MessageBubble: View {
     @State private var copying = false
     @State private var failure: String?
     @State private var success = 0
+    @State private var errors = 0
 
     init(item: Message, group: MessageGrouping, selected: Bool, inspect: @escaping () -> Void) {
         self.item = item
@@ -82,7 +83,15 @@ struct MessageBubble: View {
             VStack(alignment: alignment, spacing: 2) {
                 HStack(alignment: .bottom, spacing: 0) {
                     if item.sent && !large { info }
-                    BubbleWidth(large: large) { bubble }
+                    BubbleWidth(large: large) {
+                        // Only the protected bubble delegates its entire surface to
+                        // the menu. Plain body text keeps native text selection.
+                        if item.containsCode {
+                            bubble.contextMenu { actions } preview: { menuPreview }
+                        } else {
+                            bubble
+                        }
+                    }
                     if !item.sent && !large { info }
                 }
                 if large { info }
@@ -91,6 +100,15 @@ struct MessageBubble: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, DesignMetrics.spacing8)
+                        .contentShape(Rectangle())
+                        .contextMenu { actions } preview: { menuPreview }
+                }
+                if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(theme.destructive)
+                        .accessibilityLabel("Unable to copy")
+                        .accessibilityValue(Text(verbatim: failure))
                 }
             }
             .frame(maxWidth: .infinity, alignment: item.sent ? .trailing : .leading)
@@ -98,9 +116,7 @@ struct MessageBubble: View {
         .padding(.top, group.gap)
         .onChange(of: item.analysis) { reveal = false }
         .onChange(of: phase) { if phase != .active { reveal = false } }
-        .alert("Unable to copy", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(verbatim: failure ?? "") }
+        .designHaptic(.error, trigger: errors)
         .designHaptic(.success, trigger: success)
     }
 
@@ -143,7 +159,11 @@ struct MessageBubble: View {
         .accessibilityElement(children: .contain)
         .accessibilitySortPriority(1)
         .accessibilityLabel(Text(verbatim: "\(item.directionLabel), \(item.receivedDate.formatted()), \(store.sourceLabel(item))"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: Text("Message details")) { inspect() }
+        .accessibilityActions {
+            if canCopy { copyAction }
+        }
     }
 
     private var info: some View {
@@ -157,20 +177,31 @@ struct MessageBubble: View {
         }
         .fixedSize()
         .accessibilityIdentifier("message.info")
-        .contextMenu {
-            Button("Message details", systemImage: "info.circle", action: inspect)
-            if !item.containsCode || item.codeAvailable(at: scene.now == 0 ? store.now : scene.now) {
-                Button(item.containsCode ? String(localized: "Copy code") : String(localized: "Copy text"),
-                       systemImage: "doc.on.doc") { copy() }
-                    .disabled(copying || phase != .active)
-            }
-        } preview: {
-            Label("Message details", systemImage: "envelope").padding()
-        }
+        .contextMenu { actions } preview: { menuPreview }
+    }
+
+    private var canCopy: Bool {
+        !copying && phase == .active
+            && (!item.containsCode || item.codeAvailable(at: scene.now == 0 ? store.now : scene.now))
+    }
+
+    private var copyAction: some View {
+        Button(item.containsCode ? String(localized: "Copy code") : String(localized: "Copy text"),
+               systemImage: "doc.on.doc", action: copy)
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("Message details", systemImage: "info.circle", action: inspect)
+        if canCopy { copyAction }
+    }
+
+    private var menuPreview: some View {
+        Label("Message details", systemImage: "envelope").padding()
     }
 
     private func copy() {
-        guard !copying, phase == .active else { return }
+        guard canCopy else { return }
+        failure = nil
         copying = true
         Task {
             defer { copying = false }
@@ -180,6 +211,7 @@ struct MessageBubble: View {
                 UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
             } catch {
                 failure = error.localizedDescription
+                errors += 1
             }
         }
     }
