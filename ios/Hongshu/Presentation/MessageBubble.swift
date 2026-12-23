@@ -1,5 +1,25 @@
 import SwiftUI
 
+/// Limit the proposal before measuring, so a short message keeps its intrinsic width.
+/// The adjacent fixed-size detail button has already consumed its share of the row.
+struct BubbleWidth: Layout {
+    let large: Bool
+
+    func limit(for available: CGFloat) -> CGFloat {
+        let row = available + (large ? 0 : DesignMetrics.minimumHitSize)
+        return max(0, min(available, DesignMetrics.bubbleMaxWidth, row * (large ? 0.92 : 0.78)))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = limit(for: proposal.width ?? DesignMetrics.bubbleMaxWidth)
+        return subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 struct MessageBubble: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
@@ -55,20 +75,22 @@ struct MessageBubble: View {
             }
             if group.showSource {
                 Label(store.sourceLabel(item), systemImage: "simcard")
-                    .font(.footnote)
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: alignment, spacing: 2) {
                 HStack(alignment: .bottom, spacing: 0) {
                     if item.sent && !large { info }
-                    bubble
+                    BubbleWidth(large: large) { bubble }
                     if !item.sent && !large { info }
                 }
                 if large { info }
                 if group.ends {
                     Text(verbatim: "\(item.directionLabel) · \(item.receivedDate.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption)
+                        .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .padding(.horizontal, DesignMetrics.spacing8)
                 }
             }
             .frame(maxWidth: .infinity, alignment: item.sent ? .trailing : .leading)
@@ -105,22 +127,19 @@ struct MessageBubble: View {
                     .textSelection(.enabled)
             }
         }
-        .foregroundStyle(item.sent ? theme.onAccent : Color.primary)
+        .foregroundStyle(item.sent ? theme.onAccent : theme.onIncoming)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
-        .padding(item.sent ? .trailing : .leading, group.ends ? 6 : 0)
-        .background(item.sent ? theme.outgoing : Color(.secondarySystemBackground), in: shape)
+        .padding(.horizontal, DesignMetrics.bubbleHorizontalPadding)
+        .padding(.vertical, DesignMetrics.bubbleVerticalPadding)
+        .padding(item.sent ? .trailing : .leading, group.ends ? DesignMetrics.bubbleTailWidth : 0)
+        .background(item.sent ? theme.outgoing : theme.incoming, in: shape)
         .overlay {
             if selected || contrast == .increased {
-                shape.strokeBorder(item.sent ? theme.onAccent : Color.primary, lineWidth: 2)
+                shape.strokeBorder(item.sent ? theme.onAccent : theme.onIncoming, lineWidth: 2)
                 if selected { shape.inset(by: -2).stroke(.tint, lineWidth: 1) }
             }
         }
         .contentShape(shape)
-        .containerRelativeFrame(.horizontal, alignment: item.sent ? .trailing : .leading) { width, _ in
-            min(520, (width - (large ? 0 : 44)) * (large ? 0.92 : 0.76))
-        }
         .accessibilityElement(children: .contain)
         .accessibilitySortPriority(1)
         .accessibilityLabel(Text(verbatim: "\(item.directionLabel), \(item.receivedDate.formatted()), \(store.sourceLabel(item))"))
@@ -131,11 +150,12 @@ struct MessageBubble: View {
         Button(action: inspect) {
             Label("Message details", systemImage: "info.circle")
                 .labelStyle(.iconOnly)
-                .font(.subheadline)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
+        .fixedSize()
         .accessibilityIdentifier("message.info")
         .contextMenu {
             Button("Message details", systemImage: "info.circle", action: inspect)
