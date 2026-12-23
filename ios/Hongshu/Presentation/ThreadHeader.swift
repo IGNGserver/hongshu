@@ -20,24 +20,33 @@ struct ThreadHeader: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             }
         }
         .buttonStyle(.plain)
         .accessibilityHint("Conversation information")
         .accessibilityIdentifier("thread.header")
         .popover(isPresented: $showingInfo) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(verbatim: title).font(.headline)
-                if title != sender { Text(verbatim: sender) }
-                if let latest {
-                    Label(store.sourceLabel(latest), systemImage: "simcard")
-                    Text(latest.receivedDate, style: .date).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignMetrics.spacing12) {
+                    Text(verbatim: title).font(.headline)
+                    if title != sender { Text(verbatim: sender) }
+                    if let latest {
+                        Divider()
+                        Label(store.sourceLabel(latest), systemImage: "simcard")
+                        Text(latest.receivedDate.formatted(date: .long, time: .standard))
+                            .foregroundStyle(.secondary)
+                        if latest.historical { Label("Imported history", systemImage: "clock.arrow.circlepath") }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
             }
-            .padding()
+            .frame(idealWidth: 340, idealHeight: 240)
             .privacySensitive()
-            .presentationDetents([.medium, .large])
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCompactAdaptation(.sheet)
         }
     }
 }

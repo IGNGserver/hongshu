@@ -8,7 +8,10 @@ extension ReaderStore {
     }
 
     func lines(on id: String) -> [SIM] {
-        sims.filter { $0.deviceID == id }.sorted { $0.phone < $1.phone }
+        // The Hub query identifies a line by device and phone only.
+        var seen = Set<String>()
+        return sims.filter { $0.deviceID == id && !$0.phone.isEmpty && seen.insert($0.phone).inserted }
+            .sorted { $0.phone < $1.phone }
     }
 
     func lineName(_ phone: String, on id: String) -> String {

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import Hongshu
@@ -48,5 +49,44 @@ final class MessageGroupingTests: XCTestCase {
                                             sample(2, 1, code: true), sample(1, 0)], filtered: false, calendar: utc)
         XCTAssertTrue(mixed.values.allSatisfy { $0.starts && $0.ends })
         XCTAssertEqual(mixed[4]?.showTime, true)
+    }
+
+    func testTimeAndSourceSeparatorsAreIndependent() {
+        let messages = [sample(5, 86_400_000), sample(4, 1_800_002, line: "B"),
+                        sample(3, 900_001, line: "B"), sample(2, 900_000), sample(1, 0)]
+        let layout = MessageGrouping.layout(messages, filtered: false, calendar: utc)
+        XCTAssertEqual(layout[2]?.showTime, false)
+        XCTAssertEqual(layout[3]?.showSource, true)
+        XCTAssertEqual(layout[3]?.showTime, false)
+        XCTAssertEqual(layout[4]?.showSource, false)
+        XCTAssertEqual(layout[4]?.showTime, true)
+        XCTAssertEqual(layout[5]?.showSource, true)
+        XCTAssertEqual(layout[5]?.showTime, true)
+    }
+
+    @MainActor
+    func testBubbleTailMirrorsAndOnlyAppearsAtGroupEnd() {
+        let bounds = CGRect(x: 0, y: 0, width: 140, height: 50)
+        let right = MessageBubbleShape(group: .isolated, tailOnRight: true).path(in: bounds)
+        let left = MessageBubbleShape(group: .isolated, tailOnRight: false).path(in: bounds)
+        let first = MessageGrouping(starts: true, ends: false, showTime: true, showSource: true, gap: 0)
+        let plain = MessageBubbleShape(group: first, tailOnRight: true).path(in: bounds)
+        let point = CGPoint(x: 136, y: 49)
+        XCTAssertTrue(right.contains(point))
+        XCTAssertTrue(left.contains(CGPoint(x: 4, y: 49)))
+        XCTAssertFalse(left.contains(point))
+        XCTAssertFalse(plain.contains(point))
+    }
+
+    @MainActor
+    func testTinyBoundsAndWidthBudget() {
+        let tiny = CGRect(x: 2, y: 3, width: 2, height: 3)
+        let shape = MessageBubbleShape(group: .isolated, tailOnRight: false)
+        XCTAssertTrue(shape.inset(by: 2).path(in: tiny).isEmpty)
+        XCTAssertTrue(tiny.contains(shape.path(in: tiny).boundingRect))
+        XCTAssertEqual(BubbleWidth(large: false).limit(for: 80), 80)
+        XCTAssertEqual(BubbleWidth(large: false).limit(for: 356), 312, accuracy: 0.001)
+        XCTAssertEqual(BubbleWidth(large: true).limit(for: 400), 368, accuracy: 0.001)
+        XCTAssertEqual(BubbleWidth(large: true).limit(for: 1200), 520)
     }
 }

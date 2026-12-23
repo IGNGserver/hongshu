@@ -15,11 +15,12 @@ struct ThreadBottomBar: View {
                 } label: {
                     Label(thread.newMessages ? String(localized: "New message") : String(localized: "Jump to latest"),
                           systemImage: "arrow.down")
-                        .frame(minHeight: 44)
+                        .multilineTextAlignment(.center)
+                        .frame(minHeight: DesignMetrics.minimumHitSize)
                         .padding(.horizontal, 6)
                 }
                 .buttonBorderShape(.capsule)
-                .designSecondaryAction()
+                .modifier(JumpButtonStyle(opaque: reduceTransparency))
                 .accessibilityIdentifier("thread.latest")
                 .padding(.vertical, 4)
             }
@@ -33,6 +34,18 @@ struct ThreadBottomBar: View {
                 .padding(.vertical, 6)
                 .readerBarBackground(reduceTransparency: reduceTransparency)
             }
+        }
+    }
+}
+
+private struct JumpButtonStyle: ViewModifier {
+    let opaque: Bool
+
+    func body(content: Content) -> some View {
+        if opaque {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.designSecondaryAction()
         }
     }
 }

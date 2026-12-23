@@ -15,6 +15,8 @@ struct HongshuTheme {
     var onContainer: Color { pair(0x041E49, 0xC2E7FF) }
     var onAccent: Color { pair(0xFFFFFF, 0x062E6F) }
     var subtle: Color { pair(0xE2EBF9, 0x232933) }
+    var incoming: Color { Color(uiColor: .secondarySystemBackground) }
+    var onIncoming: Color { Color(uiColor: .label) }
     var outgoing: Color { accent }
     var unread: Color { accent }
     var destructive: Color { pair(0xBA1A1A, 0xFFB4AB) }

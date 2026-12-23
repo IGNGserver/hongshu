@@ -107,6 +107,7 @@ struct CodeControls: View {
     @State private var copying = false
     @State private var copied = false
     @State private var copySuccess = 0
+    @State private var copyFailure = 0
     @State private var failure: String?
 
     init(item: Message) { self.item = item }
@@ -120,38 +121,36 @@ struct CodeControls: View {
             typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
             : AnyLayout(HStackLayout(spacing: 10))
-        layout {
-            if available {
-                Button(action: copyCode) {
-                    if copied {
-                        Label("Copied", systemImage: "checkmark")
-                            .frame(minWidth: 44, minHeight: 44)
-                    } else {
-                        Label("Copy code", systemImage: "doc.on.doc")
-                            .frame(minWidth: 44, minHeight: 44)
+        VStack(alignment: .leading, spacing: 4) {
+            layout {
+                if available {
+                    Button(action: copyCode) {
+                        if copying && !copied {
+                            ProgressView().frame(minWidth: 44, minHeight: 44)
+                        } else if copied {
+                            Label("Copied", systemImage: "checkmark")
+                                .frame(minWidth: 44, minHeight: 44)
+                        } else {
+                            Label("Copy code", systemImage: "doc.on.doc")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
                     }
+                    .buttonStyle(.borderless)
+                    .disabled(copying || phase != .active)
+                    .accessibilityValue(copied ? Text("Copied") : Text(""))
+                    .accessibilityLabel("Copy code")
+                    .accessibilityIdentifier(copied ? "code.copied" : "code.copy")
+                    .designHaptic(.success, trigger: copySuccess)
                 }
-                .buttonStyle(.borderless)
-                .disabled(copying || phase != .active)
-                .accessibilityValue(copied ? Text("Copied") : Text(""))
-                .accessibilityLabel("Copy code")
-                .accessibilityIdentifier(copied ? "code.copied" : "code.copy")
-                .designHaptic(.success, trigger: copySuccess)
+                validity
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            validity
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            if let failure {
+                DesignStatusBanner(message: failure, tone: .error)
+            }
         }
-        .alert(
-            "Unable to copy",
-            isPresented: Binding(
-                get: { failure != nil }, set: { if !$0 { failure = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(verbatim: failure ?? "")
-        }
+        .designHaptic(.error, trigger: copyFailure)
     }
 
     @ViewBuilder private var validity: some View {
@@ -167,6 +166,7 @@ struct CodeControls: View {
 
     private func copyCode() {
         guard !copying, phase == .active, available else { return }
+        failure = nil
         copying = true
         Task {
             defer { copying = false }
@@ -178,6 +178,7 @@ struct CodeControls: View {
                 try? await Task.sleep(for: .seconds(2))
                 copied = false
             } catch {
+                copyFailure += 1
                 failure = error.localizedDescription
             }
         }
