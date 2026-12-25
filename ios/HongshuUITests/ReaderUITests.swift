@@ -8,6 +8,24 @@ final class ReaderUITests: XCTestCase {
     }
 
     @MainActor
+    private func focusAndType(_ field: XCUIElement, text: String, in app: XCUIApplication) {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<4 {
+            field.tap()
+            let onboarding = app.buttons["Continue"]
+            if onboarding.exists && onboarding.isHittable {
+                onboarding.tap()
+                field.tap()
+            }
+            let expectation = XCTNSPredicateExpectation(predicate: focused, object: field)
+            if XCTWaiter.wait(for: [expectation], timeout: 3) == .completed {
+                break
+            }
+        }
+        field.typeText(text)
+    }
+
+    @MainActor
     func testReadAndCopyOnDisposableHub() throws {
         guard let url = Bundle(for: ReaderUITests.self).url(forResource: "Loopback", withExtension: "json") else {
             throw XCTSkip("Run bash ios/ci.sh with a disposable simulator and Hub")
@@ -37,16 +55,14 @@ final class ReaderUITests: XCTestCase {
         XCTAssertTrue(probe.waitForExistence(timeout: 5))
         XCTAssertFalse(probe.isEnabled)
         XCTAssertGreaterThanOrEqual(probe.frame.height, 44)
-        origin.tap()
-        origin.typeText("http://127.0.0.1:\(fixture.port)")
+        focusAndType(origin, text: "http://127.0.0.1:\(fixture.port)", in: app)
         XCTAssertTrue(probe.isEnabled)
         if !probe.isHittable { app.swipeUp() }
         probe.tap()
         let feedback = app.descendants(matching: .any)["login.status"].firstMatch
         XCTAssertTrue(feedback.waitForExistence(timeout: 10))
         XCTAssertTrue(feedback.label.contains("The Hub is reachable."))
-        origin.tap()
-        origin.typeText("/")
+        focusAndType(origin, text: "/", in: app)
         XCTAssertTrue(feedback.waitForNonExistence(timeout: 5))
         if !connect.isHittable { app.swipeDown() }
         connect.tap()
@@ -73,53 +89,71 @@ final class ReaderUITests: XCTestCase {
         let filter = app.buttons["filters.open"].firstMatch
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         filter.tap()
-        // A system menu can expose a UIAction by its visible title without
-        // forwarding the SwiftUI identifier. The suffix is the optional total.
-        // Neither the Codes shortcut nor the iPad sidebar has this title.
-        let menu = app.descendants(matching: .any)
-        let codesOnly = menu.matching(NSPredicate(
-            format: "label BEGINSWITH %@", "Filter code messages"
-        )).firstMatch
-        XCTAssertTrue(codesOnly.waitForExistence(timeout: 10))
+        // System UIMenu may either forward the SwiftUI identifier or expose a
+        // button inside the context-menu collection view without sidebar IDs.
+        let identifiedCodes = app.descendants(matching: .any)["filters.category.otp"].firstMatch
+        let codesOnly: XCUIElement
+        if identifiedCodes.waitForExistence(timeout: 3) {
+            codesOnly = identifiedCodes
+        } else {
+            codesOnly = app.collectionViews.buttons.matching(NSPredicate(
+                format: "(label == %@ OR label BEGINSWITH %@) AND identifier != %@ AND identifier != %@",
+                "Codes", "Codes,", "sidebar.codes", "sidebar.category.otp"
+            )).firstMatch
+            XCTAssertTrue(codesOnly.waitForExistence(timeout: 8))
+        }
+        XCTAssertFalse(codesOnly.label.contains("Total messages"))
         XCTAssertTrue(codesOnly.isHittable)
         codesOnly.tap()
         XCTAssertTrue(normal.waitForNonExistence(timeout: 10))
         XCTAssertTrue(copy.waitForExistence(timeout: 10))
         XCTAssertEqual(results.count, 1)
+
         let clear = app.buttons["filters.clear"].firstMatch
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
         XCTAssertTrue(normal.waitForExistence(timeout: 10))
+
         filter.tap()
+        let menu = app.descendants(matching: .any)
         let edit = menu.matching(NSPredicate(
-            format: "identifier == %@ OR label BEGINSWITH %@", "filters.editSender", "Exact sender"
+            format: "identifier == %@ OR label BEGINSWITH %@", "filters.editSender", "Sender"
         )).firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap()
         let sender = app.textFields["filters.sender"]
         XCTAssertTrue(sender.waitForExistence(timeout: 5))
-        sender.tap()
-        sender.typeText("DEMO")
+        focusAndType(sender, text: "DEMO", in: app)
         let cancel = app.buttons["filters.cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         cancel.tap()
         XCTAssertTrue(normal.waitForExistence(timeout: 5))
         XCTAssertEqual(results.count, 2)
+
         normal.tap()
         XCTAssertTrue(app.buttons["thread.actions"].waitForExistence(timeout: 10))
-        let details = app.buttons.matching(identifier: "message.info")
-        XCTAssertTrue(details.firstMatch.waitForExistence(timeout: 10))
-        // One sender spans Home and Work. Both lines are in the same thread.
-        XCTAssertEqual(details.count, 3)
+        XCTAssertEqual(app.buttons.matching(identifier: "message.info").count, 0)
         XCTAssertTrue(app.buttons["thread.header"].exists)
-        XCTAssertGreaterThanOrEqual(details.firstMatch.frame.height, 44)
+
+        let bubbles = app.descendants(matching: .any).matching(identifier: "message.bubble")
+        XCTAssertTrue(bubbles.firstMatch.waitForExistence(timeout: 10))
+        // One sender spans Home (+12025550101) and Work (+12025550102). Both lines are in the same thread.
+        XCTAssertEqual(bubbles.count, 3)
+        let expectedLines = ["+12025550101", "+12025550102", "+12025550101"]
         for index in 0..<3 {
-            let item = details.element(boundBy: index)
+            let item = bubbles.element(boundBy: index)
             XCTAssertTrue(item.waitForExistence(timeout: 5))
-            XCTAssertGreaterThanOrEqual(item.frame.height, 44)
             item.tap()
             let done = app.buttons["details.close"]
             XCTAssertTrue(done.waitForExistence(timeout: 8))
+            let lineDetail = app.descendants(matching: .any)["details.line"].firstMatch
+            XCTAssertTrue(lineDetail.waitForExistence(timeout: 5))
+            let expected = expectedLines[index]
+            let lineValue = (lineDetail.value as? String) ?? ""
+            XCTAssertTrue(
+                lineDetail.label.contains(expected) || lineValue.contains(expected),
+                "Expected line \(expected), got label='\(lineDetail.label)' value='\(lineValue)'"
+            )
             done.tap()
             XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         }

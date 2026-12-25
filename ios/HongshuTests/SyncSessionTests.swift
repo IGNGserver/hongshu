@@ -172,4 +172,32 @@ final class SyncSessionTests: XCTestCase {
             XCTAssertTrue(store.locked)
         }
     }
+
+    @MainActor
+    func testUnlockedSwitcherTransitionPreservesSessionWithoutFakeLock() async throws {
+        try await withSession { store, _, _, scene in
+            let originalIdentity = store.identity
+            XCTAssertFalse(store.appLock)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.ready)
+
+            // Entering app switcher (.inactive) or background without appLock keeps reader state intact.
+            store.resignActive(scene, background: false)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.ready)
+            XCTAssertTrue(store.signedIn)
+            XCTAssertEqual(store.identity, originalIdentity)
+
+            store.resignActive(scene, background: true)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.ready)
+            XCTAssertTrue(store.signedIn)
+            XCTAssertEqual(store.identity, originalIdentity)
+
+            await store.becameActive(scene)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.signedIn)
+            XCTAssertEqual(store.identity, originalIdentity)
+        }
+    }
 }

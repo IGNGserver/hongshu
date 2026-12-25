@@ -26,7 +26,7 @@ struct UnreadDot: View {
     var body: some View {
         Circle()
             .fill(HongshuTheme(scheme: scheme).unread)
-            .frame(width: 10, height: 10)
+            .frame(width: 8, height: 8)
             .overlay {
                 if contrast == .increased { Circle().strokeBorder(Color.primary, lineWidth: 1) }
             }
@@ -39,26 +39,34 @@ struct UnreadDot: View {
 
 struct ConversationRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .headline) private var avatarScale: CGFloat = 39
     let title: String
+    var identityKind: SenderIdentityKind = .knownContact
     let preview: String
     let date: Date
-    let source: String?
+    let sourcePrefix: String?
     let unread: Bool
     let showChevron: Bool
 
     private var large: Bool { typeSize.isAccessibilitySize }
 
+    static func textLeadingOffset(avatarScaledSize: CGFloat, large: Bool) -> CGFloat {
+        large ? 20 : (14 + 6 + SenderAvatar.rowDiameter(for: avatarScaledSize) + 10)
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .center, spacing: 0) {
             UnreadDot(visible: unread)
             if !large {
-                SenderAvatar(title: title)
-                    .padding(.leading, 3)
+                SenderAvatar(title: title, kind: identityKind)
+                    .padding(.leading, 6)
                     .padding(.trailing, 10)
+            } else {
+                Spacer().frame(width: 6)
             }
             VStack(alignment: .leading, spacing: 3) {
                 let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 5))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
                 layout {
                     Text(verbatim: title)
                         .font(.headline.weight(unread ? .bold : .semibold))
@@ -77,19 +85,58 @@ struct ConversationRow: View {
                             .accessibilityHidden(true)
                     }
                 }
-                Text(verbatim: preview)
+                previewText
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
                     .lineLimit(large ? 4 : 2)
-                if let source {
-                    Text(verbatim: source)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(large ? nil : 1)
-                }
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                dimensions[.leading]
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var previewText: some View {
+        if let sourcePrefix, !sourcePrefix.isEmpty {
+            Text("\(Text(verbatim: "\(sourcePrefix) · ").foregroundStyle(.tertiary))\(Text(verbatim: preview).foregroundStyle(.secondary))")
+        } else {
+            Text(verbatim: preview)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct PlaceholderConversationRow: View {
+    var body: some View {
+        HStack(alignment: .center, spacing: 0) {
+            Spacer().frame(width: 14)
+            Circle()
+                .fill(Color(.quaternarySystemFill))
+                .frame(width: 39, height: 39)
+                .padding(.leading, 6)
+                .padding(.trailing, 10)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Capsule()
+                        .fill(Color(.quaternarySystemFill))
+                        .frame(width: 112, height: 14)
+                    Spacer()
+                    Capsule()
+                        .fill(Color(.quaternarySystemFill))
+                        .frame(width: 42, height: 12)
+                }
+                Capsule()
+                    .fill(Color(.quaternarySystemFill))
+                    .frame(width: 188, height: 12)
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                dimensions[.leading]
+            }
+        }
+        .padding(.vertical, 11)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }

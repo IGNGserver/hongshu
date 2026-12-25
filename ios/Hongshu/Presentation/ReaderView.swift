@@ -78,12 +78,21 @@ private struct Workspace: View {
         .onDisappear { store.showing(nil, sceneID: scene.id) }
         .task(id: phase) {
             guard phase == .active else { return }
-            // One clock for the whole visible scene. Copy rechecks the exact
-            // expiry and current classification before touching the pasteboard.
+            // One clock for the whole visible scene, waking early for the nearest
+            // visible code deadline. Copy still rechecks online before pasteboard write.
             while !Task.isCancelled {
-                scene.now = store.now
-                try? await Task.sleep(for: .seconds(10))
+                let current = store.now
+                scene.now = current
+                let delay = scene.nextCodeExpiryDelayMilliseconds(from: current, suggestion: store.suggestion)
+                do {
+                    try await Task.sleep(for: .milliseconds(delay))
+                } catch {
+                    return
+                }
             }
+        }
+        .onChange(of: store.revision) {
+            if phase == .active { scene.now = store.now }
         }
     }
 
@@ -93,7 +102,7 @@ private struct Workspace: View {
                 .navigationDestination(for: CompactRoute.self) { route in
                     switch route {
                     case .codes: BrowserView(browser: scene.codes)
-                    case .sources: SourceList()
+                    case .sources: SourceList(compact: true)
                     case .sourceDetail:
                         if let id = scene.selectedSource { SourceDetail(deviceID: id) }
                     case .settings: SettingsView()
@@ -116,7 +125,7 @@ private struct Workspace: View {
                 switch scene.destination {
                 case .conversations: BrowserView(browser: scene.inbox, compact: false)
                 case .codes: BrowserView(browser: scene.codes, compact: false)
-                case .sources: SourceList()
+                case .sources: SourceList(compact: false)
                 }
             }
             .navigationSplitViewColumnWidth(min: typeSize.isAccessibilitySize ? 400 : 310,
@@ -180,7 +189,7 @@ private struct ReaderSidebar: View {
             Section("Category") {
                 SidebarCategories()
             }
-            Section { SettingsButton() }
+            Section { SettingsButton(registerShortcut: false) }
         }
         .listStyle(.sidebar)
         .navigationTitle("Hongshu")
@@ -189,10 +198,15 @@ private struct ReaderSidebar: View {
 
 struct SettingsButton: View {
     @Environment(ReaderScene.self) private var scene
+    var registerShortcut = true
 
     var body: some View {
-        Button("Settings", systemImage: "gearshape") { scene.settingsPresented = true }
+        let button = Button("Settings", systemImage: "gearshape") { scene.settingsPresented = true }
             .accessibilityIdentifier("settings.open")
-            .keyboardShortcut(",")
+        if registerShortcut {
+            button.keyboardShortcut(",")
+        } else {
+            button
+        }
     }
 }

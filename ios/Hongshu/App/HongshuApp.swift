@@ -27,22 +27,31 @@ private struct ReaderWindow: View {
     @Environment(Updater.self) private var updater
     @Environment(\.scenePhase) private var phase
     @State private var sceneID = UUID()
+    @State private var showRestoreProgress = false
     let initialRoute: UUID?
 
     var body: some View {
+        let rootState = RootWindowState.resolve(
+            locked: store.locked,
+            ready: store.ready,
+            hasSession: store.session != nil,
+            failure: store.failure,
+            delayElapsed: showRestoreProgress
+        )
         ZStack {
-            Color(.systemBackground).ignoresSafeArea()
-            if store.locked {
+            Color(.systemGroupedBackground).ignoresSafeArea()
+            switch rootState {
+            case let .locked(failure):
                 ContentUnavailableView {
                     Label(coreText("lockedTitle"), systemImage: "lock")
                 } description: {
-                    if let failure = store.failure { Text(verbatim: failure) }
+                    if let failure { Text(verbatim: failure) }
                 } actions: {
                     Button(coreText("unlock")) { Task { await store.unlock() } }
                         .designPrimaryAction()
                         .frame(minHeight: 44)
                 }
-            } else if !store.ready, let failure = store.failure, store.session != nil {
+            case let .startupFailure(failure):
                 ContentUnavailableView {
                     Label(coreText("appName"), systemImage: "exclamationmark.triangle")
                 } description: {
@@ -51,19 +60,30 @@ private struct ReaderWindow: View {
                     Button(coreText("retry")) { Task { await store.refresh() } }
                         .designPrimaryAction()
                 }
-            } else if store.ready {
+            case .ready:
                 ReaderView(sceneID: sceneID, initialRoute: initialRoute)
                     .id(store.identity)
-                    .privacySensitive()
-            } else {
-                ProgressView("Opening Hongshu…")
+            case let .restoring(showIndicator):
+                if showIndicator {
+                    ProgressView("Opening Hongshu…")
+                        .controlSize(.regular)
+                }
             }
         }
-        .opacity(phase == .active ? 1 : 0)
         .accessibilityHidden(phase != .active)
-        .background(WindowShield())
         .preferredColorScheme(store.appearance == .system ? nil : store.appearance == .dark ? .dark : .light)
         .designEnvironment()
+        .task(id: store.ready || store.locked || (store.session != nil && store.failure != nil)) {
+            guard !store.ready, !store.locked, !(store.session != nil && store.failure != nil) else {
+                showRestoreProgress = false
+                return
+            }
+            showRestoreProgress = false
+            try? await Task.sleep(for: .milliseconds(ReaderLoadTiming.indicatorDelayMilliseconds))
+            guard !Task.isCancelled, !store.ready, !store.locked,
+                  !(store.session != nil && store.failure != nil) else { return }
+            showRestoreProgress = true
+        }
         .onChange(of: phase, initial: true) { _, value in
             if value == .active {
                 Task { @MainActor in
@@ -79,41 +99,6 @@ private struct ReaderWindow: View {
         .onOpenURL { url in
             if HubOrigin.acceptsInboxLink(url) { store.requestInbox() }
         }
-    }
-}
-
-// A sheet may have a separate presentation host above the SwiftUI root. Obscure
-// the whole scene window before the system takes an app-switcher snapshot.
-private struct WindowShield: UIViewRepresentable {
-    func makeUIView(context: Context) -> ShieldAnchor { ShieldAnchor() }
-    func updateUIView(_ uiView: ShieldAnchor, context: Context) {}
-
-    final class ShieldAnchor: UIView {
-        private let cover = UIView()
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            let center = NotificationCenter.default
-            center.removeObserver(self)
-            cover.removeFromSuperview()
-            guard let scene = window?.windowScene else { return }
-            center.addObserver(self, selector: #selector(obscure),
-                               name: UIScene.willDeactivateNotification, object: scene)
-            center.addObserver(self, selector: #selector(reveal),
-                               name: UIScene.didActivateNotification, object: scene)
-            if scene.activationState != .foregroundActive { obscure() }
-        }
-
-        @objc private func obscure() {
-            guard let window else { return }
-            cover.frame = window.bounds
-            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            cover.backgroundColor = .systemBackground
-            cover.accessibilityViewIsModal = true
-            window.addSubview(cover)
-        }
-
-        @objc private func reveal() { cover.removeFromSuperview() }
     }
 }
 

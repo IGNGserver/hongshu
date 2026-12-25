@@ -86,18 +86,26 @@ final class PagedReader {
 
     private var generation = UUID()
     private(set) var displayed: SearchScope?
-    private(set) var loading = false
+    private(set) var intent: PagedLoadIntent?
+    var loading: Bool { intent != nil }
     private(set) var scanned = 0
     private(set) var error: String?
+    private(set) var errorScope: SearchScope?
+    private(set) var errorWasAppend = false
     private(set) var groupUnavailable = false
 
     var items: [Message] { window.items }
     var cached: Bool { window.cached }
     var more: Bool { window.more }
 
-    func cancel() {
+    func cancel(for target: SearchScope? = nil) {
         generation = UUID()
-        loading = false
+        intent = nil
+        if let effective = target?.effective, errorScope != effective {
+            error = nil
+            errorScope = nil
+            errorWasAppend = false
+        }
     }
 
     func clear() {
@@ -106,6 +114,8 @@ final class PagedReader {
         window = PageWindow()
         displayed = nil
         error = nil
+        errorScope = nil
+        errorWasAppend = false
         scanned = 0
     }
 
@@ -116,11 +126,24 @@ final class PagedReader {
 
         let token = UUID()
         generation = token
-        loading = true
-        scanned = 0
+        if append {
+            intent = .appending(request)
+            scanned = window.scanned
+        } else if displayed == nil {
+            intent = .initial(request)
+            scanned = 0
+        } else if displayed != request {
+            intent = .switching(request)
+            scanned = 0
+        } else {
+            intent = .refreshing(request)
+            scanned = 0
+        }
         error = nil
+        errorScope = nil
+        errorWasAppend = false
         groupUnavailable = false
-        defer { if generation == token { loading = false } }
+        defer { if generation == token { intent = nil } }
 
         // When a refresh interrupts browsing, retain the depth of the current
         // query. A new search starts at the first page.
@@ -167,6 +190,8 @@ final class PagedReader {
             guard token == generation, !Task.isCancelled else { return }
             if case HubError.aiDisabled = error { groupUnavailable = true }
             self.error = error.localizedDescription
+            self.errorScope = request
+            self.errorWasAppend = append
         }
     }
 }

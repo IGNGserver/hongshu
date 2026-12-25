@@ -1,6 +1,165 @@
 import SwiftUI
 
+enum SourceFormatting {
+    private static let maxPrefixGraphemes = 20
+
+    private static func uniqueLines(in sims: [SIM]) -> [SIM] {
+        var seen = Set<String>()
+        return sims.filter { !$0.phone.isEmpty && seen.insert("\($0.deviceID)|\($0.phone)").inserted }
+    }
+
+    private static func activePhones(in devices: [Device]) -> [Device] {
+        devices.filter { $0.kind == "android" && !$0.revoked }
+    }
+
+    private static func deviceName(_ id: String, in devices: [Device]) -> String {
+        devices.first { $0.id == id }?.name ?? String(localized: "Unknown device")
+    }
+
+    private static func tailDigits(_ phone: String) -> String? {
+        let digits = phone.filter { $0.isASCII && $0.isNumber }
+        guard digits.count >= 4 else { return nil }
+        return String(digits.suffix(4))
+    }
+
+    private static func clamp(_ text: String) -> String {
+        guard text.count > maxPrefixGraphemes else { return text }
+        return String(text.prefix(maxPrefixGraphemes - 1)) + "…"
+    }
+
+    static func shortLine(
+        deviceID: String,
+        receiver: String,
+        devices: [Device],
+        sims: [SIM],
+        activeFilter: MessageQuery = MessageQuery()
+    ) -> String {
+        let lines = uniqueLines(in: sims)
+        let phones = activePhones(in: devices)
+        let devName = deviceName(deviceID, in: devices)
+
+        guard !receiver.isEmpty else {
+            let unknown = String(localized: "Unknown line")
+            if activeFilter.device.isEmpty, phones.count > 1 {
+                return clamp("\(devName) · \(unknown)")
+            }
+            return unknown
+        }
+
+        guard let sim = lines.first(where: { $0.deviceID == deviceID && $0.phone == receiver }) else {
+            let past: String
+            if let tail = tailDigits(receiver) {
+                past = String(localized: "Past line \(tail)")
+            } else {
+                past = String(localized: "Past line")
+            }
+            return clamp(past)
+        }
+
+        let trimmed = sim.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            let base = tailDigits(sim.phone) ?? sim.phone
+            let collisions = lines.filter {
+                $0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && (tailDigits($0.phone) ?? $0.phone) == base
+            }
+            if collisions.count > 1, activeFilter.device.isEmpty {
+                return clamp("\(devName) · \(base)")
+            }
+            return clamp(base)
+        }
+
+        let matchingLabel = lines.filter {
+            $0.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        guard matchingLabel.count > 1 else {
+            return clamp(trimmed)
+        }
+
+        let sameDeviceCollision = matchingLabel.contains { $0.deviceID == deviceID && $0.phone != receiver }
+        let crossDeviceCollision = matchingLabel.contains { $0.deviceID != deviceID }
+        var parts: [String] = []
+        if crossDeviceCollision, activeFilter.device.isEmpty {
+            parts.append(devName)
+        }
+        parts.append(trimmed)
+        let sameDeviceNameCollision = crossDeviceCollision && matchingLabel.contains {
+            $0.deviceID != deviceID && deviceName($0.deviceID, in: devices) == devName
+        }
+        if sameDeviceCollision || sameDeviceNameCollision, let tail = tailDigits(receiver) {
+            parts.append(tail)
+        }
+        return clamp(parts.joined(separator: " · "))
+    }
+
+    static func rowPrefix(
+        for item: Message,
+        devices: [Device],
+        sims: [SIM],
+        activeFilter: MessageQuery = MessageQuery()
+    ) -> String? {
+        if !activeFilter.device.isEmpty, !activeFilter.sim.isEmpty {
+            return nil
+        }
+        let lines = uniqueLines(in: sims)
+        let phones = activePhones(in: devices)
+        let knownCurrent = !item.receiver.isEmpty
+            && lines.contains { $0.deviceID == item.deviceID && $0.phone == item.receiver }
+        if phones.count <= 1, lines.count <= 1, knownCurrent {
+            return nil
+        }
+        return shortLine(
+            deviceID: item.deviceID,
+            receiver: item.receiver,
+            devices: devices,
+            sims: sims,
+            activeFilter: activeFilter
+        )
+    }
+
+    static func threadHeader(
+        for item: Message,
+        previous: Message?,
+        allLoaded: [Message],
+        moreEarlier: Bool,
+        query: MessageQuery,
+        isolatedFocus: Bool,
+        devices: [Device],
+        sims: [SIM]
+    ) -> String? {
+        let pinnedLine = !query.device.isEmpty && !query.sim.isEmpty
+        if let previous {
+            guard !MessageGrouping.sameSource(previous, item) else { return nil }
+            return shortLine(
+                deviceID: item.deviceID,
+                receiver: item.receiver,
+                devices: devices,
+                sims: sims,
+                activeFilter: query
+            )
+        }
+        if pinnedLine { return nil }
+        let lines = uniqueLines(in: sims)
+        let phones = activePhones(in: devices)
+        let singleThreadSource = allLoaded.allSatisfy { MessageGrouping.sameSource(item, $0) }
+        let knownCurrent = !item.receiver.isEmpty
+            && lines.contains { $0.deviceID == item.deviceID && $0.phone == item.receiver }
+        let provenUnique = !isolatedFocus && !moreEarlier && singleThreadSource
+            && knownCurrent && phones.count <= 1 && lines.count <= 1
+        guard !provenUnique else { return nil }
+        return shortLine(
+            deviceID: item.deviceID,
+            receiver: item.receiver,
+            devices: devices,
+            sims: sims,
+            activeFilter: query
+        )
+    }
+}
+
 extension ReaderStore {
+    var hasMetadata: Bool { state?.metadata != nil }
     var sourceDevices: [Device] { devices.filter { $0.kind == "android" && !$0.revoked } }
 
     func sourceName(_ id: String) -> String {
@@ -26,14 +185,52 @@ extension ReaderStore {
     func sourceLabel(_ item: Message) -> String {
         "\(sourceName(item.deviceID)) · \(lineName(item.receiver, on: item.deviceID))"
     }
+
+    func shortRowSource(for item: Message, activeFilter: MessageQuery = MessageQuery()) -> String? {
+        SourceFormatting.rowPrefix(for: item, devices: devices, sims: sims, activeFilter: activeFilter)
+    }
+
+    func shortThreadSource(
+        for item: Message,
+        previous: Message?,
+        allLoaded: [Message],
+        moreEarlier: Bool,
+        query: MessageQuery,
+        isolatedFocus: Bool
+    ) -> String? {
+        SourceFormatting.threadHeader(
+            for: item,
+            previous: previous,
+            allLoaded: allLoaded,
+            moreEarlier: moreEarlier,
+            query: query,
+            isolatedFocus: isolatedFocus,
+            devices: devices,
+            sims: sims
+        )
+    }
 }
 
 struct SourceList: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
+    let compact: Bool
+    @State private var showLoading = false
+
+    init(compact: Bool = true) {
+        self.compact = compact
+    }
 
     var body: some View {
         @Bindable var scene = scene
+        let directoryState = SourceDirectoryState.resolve(
+            hasMetadata: store.hasMetadata,
+            deviceCount: store.sourceDevices.count,
+            online: store.online,
+            syncing: store.syncing,
+            failure: store.failure,
+            delayElapsed: showLoading
+        )
         List(selection: $scene.selectedSource) {
             if let viewer = store.me?.device {
                 Section("Reading on") {
@@ -45,39 +242,73 @@ struct SourceList: View {
             }
 
             Section("Android phones") {
-                ForEach(store.sourceDevices) { device in
-                    Button {
-                        scene.selectedSource = device.id
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(verbatim: device.name).font(.headline)
-                                let count = store.lines(on: device.id).count
-                                Text("Registered lines · \(count)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                        } icon: {
-                            Image(systemName: "rectangle.portrait")
+                switch directoryState {
+                case let .loading(showIndicator):
+                    if showIndicator {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading sources…")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                case let .failure(message):
+                    VStack(alignment: .leading, spacing: 8) {
+                        DesignStatusBanner(message: message, tone: .error)
+                        Button("Try again") {
+                            Task { await store.refresh() }
                         }
                     }
-                    .buttonStyle(.plain)
-                    .tag(device.id)
-                    .accessibilityAddTraits(scene.selectedSource == device.id ? .isSelected : [])
-                    .accessibilityIdentifier("source.open")
-                }
-                if store.sourceDevices.isEmpty {
+                    .padding(.vertical, 4)
+                case .empty:
                     ContentUnavailableView(
                         "No source phones", systemImage: "antenna.radiowaves.left.and.right.slash",
                         description: Text("Connect an Android phone to this Hub to collect messages.")
                     )
+                case .loaded:
+                    ForEach(store.sourceDevices) { device in
+                        Button {
+                            scene.selectedSource = device.id
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(verbatim: device.name).font(.headline)
+                                    let count = store.lines(on: device.id).count
+                                    Text("Registered lines · \(count)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                            } icon: {
+                                Image(systemName: "rectangle.portrait")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .tag(device.id)
+                        .accessibilityAddTraits(scene.selectedSource == device.id ? .isSelected : [])
+                        .accessibilityIdentifier("source.open")
+                    }
                 }
             }
         }
         .navigationTitle("Sources")
-        .toolbar { ToolbarItem(placement: .primaryAction) { SettingsButton() } }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                SettingsButton(registerShortcut: compact)
+            }
+        }
+        .task(id: store.hasMetadata) {
+            guard !store.hasMetadata else {
+                showLoading = false
+                return
+            }
+            showLoading = false
+            try? await Task.sleep(for: .milliseconds(ReaderLoadTiming.indicatorDelayMilliseconds))
+            if !Task.isCancelled, !store.hasMetadata {
+                showLoading = true
+            }
+        }
         .refreshable { await store.refresh() }
     }
 }
@@ -99,7 +330,13 @@ struct SourceDetail: View {
             }
             Section("Registered lines") {
                 let lines = store.lines(on: deviceID)
-                if lines.isEmpty {
+                if !store.hasMetadata {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading sources…")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if lines.isEmpty {
                     Text("No lines are currently registered.")
                         .foregroundStyle(.secondary)
                 }

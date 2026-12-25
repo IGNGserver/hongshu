@@ -11,14 +11,19 @@ extension ReaderStore {
         if !reachable {
             stopLiveSync()
             online = false
-            failure = signedIn ? HubError.offline.localizedDescription : nil
+            failure = (signedIn || (session != nil && !ready && !locked))
+                ? HubError.offline.localizedDescription : nil
         } else if resumed {
             startLiveSync()
         }
     }
 
     func startLiveSync() {
-        guard let session, !locked, !activeScenes.isEmpty, reachable else { return }
+        guard let session, !locked, !activeScenes.isEmpty else { return }
+        guard reachable else {
+            if !ready, failure == nil { failure = HubError.offline.localizedDescription }
+            return
+        }
         invalidate()
         if stream == nil {
             stream = Task { await self.receiveChanges(session) }
@@ -93,7 +98,11 @@ extension ReaderStore {
     }
 
     func invalidate() {
-        guard session != nil, !activeScenes.isEmpty, !locked, reachable else { return }
+        guard session != nil, !activeScenes.isEmpty, !locked else { return }
+        guard reachable else {
+            if !ready { failure = HubError.offline.localizedDescription }
+            return
+        }
         dirty = true
         guard worker == nil else { return }
         worker = Task { await self.reconcileForeground() }

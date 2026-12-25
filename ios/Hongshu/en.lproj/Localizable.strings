@@ -241,3 +241,17 @@
 "Clear search" = "Clear search";
 "This category is unavailable. Its filter was removed." = "This category is unavailable. Its filter was removed.";
 "Filter code messages" = "Filter code messages";
+"Filter" = "Filter";
+"Filters active" = "Filters active";
+"All" = "All";
+"Lines" = "Lines";
+"Sender…" = "Sender…";
+"Clear Filters" = "Clear Filters";
+"Past line %@" = "Past line %@";
+"Past line" = "Past line";
+"Loading sources…" = "Loading sources…";
+"Unable to load" = "Unable to load";
+"Latest message" = "Latest message";
+"Show" = "Show";
+"Hide" = "Hide";
+"When unlocked, the app switcher shows the current screen, so visible messages, contacts, searches, and lines may appear in multitasking previews. Previews and collapsed cards hide recognized codes, and leaving the active app collapses revealed codes and passwords." = "When unlocked, the app switcher shows the current screen, so visible messages, contacts, searches, and lines may appear in multitasking previews. Previews and collapsed cards hide recognized codes, and leaving the active app collapses revealed codes and passwords.";

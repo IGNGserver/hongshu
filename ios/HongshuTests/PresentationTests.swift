@@ -66,8 +66,12 @@ private final class PageFixture: ReaderPageSource {
 final class PresentationTests: XCTestCase {
     @MainActor
     func testListPresentationAndStaleResults() async {
-        XCTAssertEqual(SenderAvatar.monogram(" 鸿枢"), "鸿")
-        XCTAssertNil(SenderAvatar.monogram("123"))
+        XCTAssertEqual(SenderAvatar.monogram(" 鸿枢", kind: .knownContact), "鸿")
+        XCTAssertEqual(SenderAvatar.monogram("Alice Chen", kind: .knownContact), "AC")
+        XCTAssertEqual(SenderAvatar.monogram("Alice", kind: .knownContact), "A")
+        XCTAssertNil(SenderAvatar.monogram("123", kind: .knownContact))
+        XCTAssertNil(SenderAvatar.monogram("ALIPAY", kind: .serviceID))
+        XCTAssertNil(SenderAvatar.monogram("+8613800138001", kind: .phoneNumber))
         let now = Date()
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)!
         XCTAssertEqual(ConversationTimestamp.label(yesterday, now: now), String(localized: "Yesterday"))
@@ -515,5 +519,60 @@ final class PresentationTests: XCTestCase {
         XCTAssertNil(browser.countRequest(identity: identity, revision: 1, online: false))
         browser.pick(try XCTUnwrap(LocalNumber(name: "Demo", number: "12345678901")))
         XCTAssertNil(browser.countRequest(identity: identity, revision: 1, online: true))
+    }
+
+    @MainActor
+    func testShortMenuLabelsBadgesAndSourceFormatting() {
+        // Distinct SF Symbols and single-line menu labels without "Total messages" prose.
+        let standard = MessageGroup.allowed(ai: false)
+        XCTAssertEqual(Set(standard.map(\.menuSymbol)).count, standard.count)
+        for group in MessageGroup.allowed(ai: true) {
+            XCTAssertFalse(group.menuTitle.contains("\n"))
+            XCTAssertFalse(group.menuTitle.contains("Total"))
+            XCTAssertFalse(group.menuTitle.contains("总数"))
+        }
+
+        let browser = BrowserState(.conversations)
+        let id = UUID()
+        let req = browser.countRequest(identity: id, revision: 3, online: true)
+        browser.totalsKey = req
+        browser.totals = ["all": 9, "otp": 0, "other": 9]
+
+        // Zero is explicitly returned so .badge(Text(...)) displays "0".
+        XCTAssertEqual(browser.menuBadgeCount(for: .all, identity: id, revision: 3, online: true), 9)
+        XCTAssertEqual(browser.menuBadgeCount(for: .otp, identity: id, revision: 3, online: true), 0)
+        XCTAssertEqual(BrowserState.formatMenuCount(0), 0.formatted())
+        XCTAssertFalse(BrowserState.formatMenuCount(125_000).isEmpty)
+
+        // Missing key, offline, stale revision, different identity, or inactive destination hide the badge.
+        XCTAssertNil(browser.menuBadgeCount(for: .personal, identity: id, revision: 3, online: true))
+        XCTAssertNil(browser.menuBadgeCount(for: .all, identity: id, revision: 3, online: false))
+        XCTAssertNil(browser.menuBadgeCount(for: .all, identity: id, revision: 4, online: true))
+        XCTAssertNil(browser.menuBadgeCount(for: .all, identity: UUID(), revision: 3, online: true))
+        XCTAssertNil(browser.menuBadgeCount(for: .all, identity: id, revision: 3, online: true, activeDestination: false))
+
+        // Historical unregistered SIM never borrows a current card's label.
+        let devices = [Device(id: "phone-a", name: "Pixel 9", kind: "android", admin: false, upload: true,
+                              notify: false, revoked: false, createdAt: 1)]
+        let sims = [
+            SIM(deviceID: "phone-a", phone: "+8613800138001", label: "CMCC Main", subscriptionID: 1),
+            SIM(deviceID: "phone-a", phone: "+8613800138002", label: "Unicom Backup", subscriptionID: 2)
+        ]
+        XCTAssertEqual(
+            SourceFormatting.rowPrefix(for: sample(1, line: "+8613800138001"), devices: devices, sims: sims),
+            "CMCC Main"
+        )
+        let historical = SourceFormatting.rowPrefix(for: sample(2, line: "+8613900009988"), devices: devices, sims: sims)
+        XCTAssertNotNil(historical)
+        XCTAssertTrue(historical?.contains("9988") == true)
+        XCTAssertFalse(historical?.contains("CMCC") == true)
+        XCTAssertNil(
+            SourceFormatting.rowPrefix(
+                for: sample(1, line: "+8613800138001"),
+                devices: devices,
+                sims: sims,
+                activeFilter: MessageQuery(sim: "+8613800138001", device: "phone-a")
+            )
+        )
     }
 }

@@ -1,29 +1,140 @@
+import Observation
 import SwiftUI
 import UIKit
+
+@MainActor @Observable
+final class CodeCopyController {
+    private(set) var copying = false
+    private(set) var copied = false
+    private(set) var failure: String?
+    private(set) var successTrigger = 0
+    private(set) var failureTrigger = 0
+    @ObservationIgnored private var activeTask: Task<Void, Never>?
+
+    func reset() {
+        activeTask?.cancel()
+        activeTask = nil
+        copying = false
+        copied = false
+        failure = nil
+    }
+
+    func perform(item: Message, textOnly: Bool = false, store: ReaderStore, sceneID: UUID) {
+        guard !copying else { return }
+        activeTask?.cancel()
+        failure = nil
+        copying = true
+        activeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await store.copy(item, sceneID: sceneID, textOnly: textOnly)
+                self.copying = false
+                self.copied = true
+                self.successTrigger += 1
+                UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled {
+                    self.copied = false
+                }
+            } catch {
+                self.copying = false
+                self.copied = false
+                if !Task.isCancelled {
+                    self.failure = error.localizedDescription
+                    self.failureTrigger += 1
+                }
+            }
+        }
+    }
+}
+
+struct CodeCopyButton: View {
+    @Environment(\.scenePhase) private var phase
+    let controller: CodeCopyController
+    var prominent = false
+    let action: () -> Void
+
+    var body: some View {
+        let button = Button(action: action) {
+            ZStack {
+                Label("Copy code", systemImage: "doc.on.doc")
+                    .hidden()
+                    .accessibilityHidden(true)
+                Label("Copied", systemImage: "checkmark")
+                    .hidden()
+                    .accessibilityHidden(true)
+                if controller.copying {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if controller.copied {
+                    Label("Copied", systemImage: "checkmark")
+                } else {
+                    Label("Copy code", systemImage: "doc.on.doc")
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minWidth: DesignMetrics.minimumHitSize, minHeight: DesignMetrics.minimumHitSize)
+            .contentShape(Rectangle())
+        }
+        .disabled(controller.copying || phase != .active)
+        .accessibilityValue(controller.copied ? Text("Copied") : Text(""))
+        .accessibilityLabel("Copy code")
+        .accessibilityIdentifier(controller.copied ? "code.copied" : "code.copy")
+        .designHaptic(.success, trigger: controller.successTrigger)
+
+        if prominent {
+            button.designPrimaryAction()
+        } else {
+            button.buttonStyle(.borderless)
+        }
+    }
+}
+
+enum CodeValidityDisplay {
+    @ViewBuilder
+    static func label(for item: Message, available: Bool) -> some View {
+        if !available {
+            Label("Expired", systemImage: "clock")
+        } else if item.analysis.expiresAt > 0 {
+            let expiry = Date(timeIntervalSince1970: Double(item.analysis.expiresAt) / 1000)
+            Text("Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
+        } else {
+            Text("Expiry unknown")
+        }
+    }
+}
 
 struct ResultRow: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutDirection) private var layoutDirection
+    @ScaledMetric(relativeTo: .headline) private var avatarScale: CGFloat = 39
     let item: Message
     let asMessage: Bool
     let filtered: Bool
+    var activeQuery = MessageQuery()
     let selected: Bool
     let showChevron: Bool
     let open: () -> Void
 
-    private var title: String { scene.title(for: item.sender, alias: item.contact, store: store) }
+    private var peer: ResolvedPeer {
+        scene.resolvePeer(sender: item.sender, alias: item.contact, store: store)
+    }
+
     private var unread: Int64 {
         asMessage ? (store.isUnread(item) ? 1 : 0) : item.unreadCount ?? 0
     }
 
-    private var sourceTag: String? {
-        guard filtered || item.containsCode || store.sourceDevices.count > 1 || store.sims.count > 1 else {
-            return nil
-        }
-        let line = store.lines(on: item.deviceID).first { $0.phone == item.receiver }
-        let label = line.flatMap { $0.label.isEmpty ? nil : $0.label }
-        return [store.sourceName(item.deviceID), label ?? store.lineName(item.receiver, on: item.deviceID)]
-            .joined(separator: " · ")
+    private var sourcePrefix: String? {
+        store.shortRowSource(for: item, activeFilter: activeQuery)
+    }
+
+    private var textLeading: CGFloat {
+        ConversationRow.textLeadingOffset(
+            avatarScaledSize: avatarScale,
+            large: typeSize.isAccessibilitySize
+        )
     }
 
     private var spokenLabel: String {
@@ -36,17 +147,23 @@ struct ResultRow: View {
                                       : String(localized: "Unread · \(unread)"))
             }
         }
-        parts += [title, item.receivedDate.formatted(), item.preview(hidden: store.hidePreviews),
+        parts += [peer.title, item.receivedDate.formatted(), item.preview(hidden: store.hidePreviews),
                   store.sourceLabel(item)]
         return parts.joined(separator: ", ")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             Button(action: open) {
-                ConversationRow(title: title, preview: item.preview(hidden: store.hidePreviews),
-                                date: item.receivedDate, source: sourceTag, unread: unread > 0,
-                                showChevron: showChevron)
+                ConversationRow(
+                    title: peer.title,
+                    identityKind: peer.kind,
+                    preview: item.preview(hidden: store.hidePreviews),
+                    date: item.receivedDate,
+                    sourcePrefix: sourcePrefix,
+                    unread: unread > 0,
+                    showChevron: showChevron
+                )
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: spokenLabel))
@@ -56,10 +173,15 @@ struct ResultRow: View {
             .accessibilityIdentifier("result.open")
             if item.containsCode {
                 CodeControls(item: item)
-                    .padding(.leading, 14)
+                    .padding(.leading, textLeading)
             }
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
+        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+            layoutDirection == .rightToLeft
+                ? dimensions[.trailing] - textLeading
+                : dimensions[.leading] + textLeading
+        }
     }
 }
 
@@ -89,9 +211,11 @@ struct ArrivalHint: View {
             if item.containsCode {
                 Text(verbatim: scene.title(for: item.sender, alias: item.contact, store: store))
                     .font(.headline)
-                Text(verbatim: store.sourceLabel(item))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if let shortSource = store.shortRowSource(for: item) {
+                    Text(verbatim: shortSource)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 CodeControls(item: item)
             }
         }
@@ -104,83 +228,59 @@ struct CodeControls: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     let item: Message
-    @State private var copying = false
-    @State private var copied = false
-    @State private var copySuccess = 0
-    @State private var copyFailure = 0
-    @State private var failure: String?
+    private let externalController: CodeCopyController?
+    @State private var ownedController = CodeCopyController()
 
-    init(item: Message) { self.item = item }
+    init(item: Message, controller: CodeCopyController? = nil) {
+        self.item = item
+        self.externalController = controller
+    }
+
+    private var controller: CodeCopyController {
+        externalController ?? ownedController
+    }
 
     private var available: Bool {
         item.codeAvailable(at: scene.now == 0 ? store.now : scene.now)
     }
 
     var body: some View {
-        let layout =
-            typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : AnyLayout(HStackLayout(spacing: 10))
         VStack(alignment: .leading, spacing: 4) {
-            layout {
-                if available {
-                    Button(action: copyCode) {
-                        if copying && !copied {
-                            ProgressView().frame(minWidth: 44, minHeight: 44)
-                        } else if copied {
-                            Label("Copied", systemImage: "checkmark")
-                                .frame(minWidth: 44, minHeight: 44)
-                        } else {
-                            Label("Copy code", systemImage: "doc.on.doc")
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(copying || phase != .active)
-                    .accessibilityValue(copied ? Text("Copied") : Text(""))
-                    .accessibilityLabel("Copy code")
-                    .accessibilityIdentifier(copied ? "code.copied" : "code.copy")
-                    .designHaptic(.success, trigger: copySuccess)
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    controlsContent
                 }
-                validity
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        controlsContent
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        controlsContent
+                    }
+                }
             }
-            if let failure {
+            if let failure = controller.failure {
                 DesignStatusBanner(message: failure, tone: .error)
             }
         }
-        .designHaptic(.error, trigger: copyFailure)
-    }
-
-    @ViewBuilder private var validity: some View {
-        if !available {
-            Text("Expired")
-        } else if item.analysis.expiresAt > 0 {
-            let expiry = Date(timeIntervalSince1970: Double(item.analysis.expiresAt) / 1000)
-            Text("Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
-        } else {
-            Text("Expiry unknown")
+        .designHaptic(.error, trigger: controller.failureTrigger)
+        .onChange(of: item.id) { controller.reset() }
+        .onDisappear {
+            if externalController == nil { controller.reset() }
         }
     }
 
-    private func copyCode() {
-        guard !copying, phase == .active, available else { return }
-        failure = nil
-        copying = true
-        Task {
-            defer { copying = false }
-            do {
-                try await store.copy(item, sceneID: scene.id)
-                copySuccess += 1
-                copied = true
-                UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
-                try? await Task.sleep(for: .seconds(2))
-                copied = false
-            } catch {
-                copyFailure += 1
-                failure = error.localizedDescription
+    @ViewBuilder
+    private var controlsContent: some View {
+        if available {
+            CodeCopyButton(controller: controller) {
+                guard phase == .active, available else { return }
+                controller.perform(item: item, store: store, sceneID: scene.id)
             }
         }
+        CodeValidityDisplay.label(for: item, available: available)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
     }
 }

@@ -26,7 +26,7 @@ final class MessageGroupingTests: XCTestCase {
         for t: Int64 in [0, 299_000, 300_000] {
             XCTAssertTrue(MessageGrouping.same(a, sample(2, t), calendar: utc))
         }
-        for b in [sample(2, 301_000), sample(2, 1, line: "B"), sample(2, 1, device: "B"),
+        for b in [sample(2, 300_001), sample(2, 301_000), sample(2, 1, line: "B"), sample(2, 1, device: "B"),
                   sample(2, 1, sent: true), sample(2, 1, peer: "OTHER"),
                   sample(2, 1, subscription: 2), sample(2, 1, code: true)] {
             XCTAssertFalse(MessageGrouping.same(a, b, calendar: utc))
@@ -84,9 +84,87 @@ final class MessageGroupingTests: XCTestCase {
         let shape = MessageBubbleShape(group: .isolated, tailOnRight: false)
         XCTAssertTrue(shape.inset(by: 2).path(in: tiny).isEmpty)
         XCTAssertTrue(tiny.contains(shape.path(in: tiny).boundingRect))
-        XCTAssertEqual(BubbleWidth(large: false).limit(for: 80), 80)
-        XCTAssertEqual(BubbleWidth(large: false).limit(for: 356), 312, accuracy: 0.001)
+        XCTAssertEqual(BubbleWidth(large: false).limit(for: 80), 62.4, accuracy: 0.001)
+        XCTAssertEqual(BubbleWidth(large: false).limit(for: 356), 277.68, accuracy: 0.001)
+        XCTAssertEqual(BubbleWidth(large: false).limit(for: 400), 312, accuracy: 0.001)
         XCTAssertEqual(BubbleWidth(large: true).limit(for: 400), 368, accuracy: 0.001)
         XCTAssertEqual(BubbleWidth(large: true).limit(for: 1200), 520)
+    }
+
+    func testThreadSourceHeadersDeduplicateSameRouteAndMarkTransitions() {
+        let devices = [
+            Device(id: "A", name: "Phone A", kind: "android", admin: false, upload: true, notify: false, revoked: false, createdAt: 1),
+            Device(id: "B", name: "Phone B", kind: "android", admin: false, upload: true, notify: false, revoked: false, createdAt: 1)
+        ]
+        let dualSims = [
+            SIM(deviceID: "A", phone: "+10001", label: "Home", subscriptionID: 1),
+            SIM(deviceID: "A", phone: "+10002", label: "Work", subscriptionID: 2)
+        ]
+        // A -> B -> A shows 3 concise labels.
+        let aba = [sample(1, 0, line: "+10001", subscription: 1),
+                   sample(2, 60_000, line: "+10002", subscription: 2),
+                   sample(3, 120_000, line: "+10001", subscription: 1)]
+        let abaHeaders = aba.enumerated().map { index, msg in
+            SourceFormatting.threadHeader(
+                for: msg,
+                previous: index > 0 ? aba[index - 1] : nil,
+                allLoaded: aba,
+                moreEarlier: false,
+                query: MessageQuery(sender: "DEMO"),
+                isolatedFocus: false,
+                devices: [devices[0]],
+                sims: dualSims
+            )
+        }
+        XCTAssertEqual(abaHeaders, ["Home", "Work", "Home"])
+
+        // Same line across days updates only time, not repeating the source header.
+        let crossDay = [sample(1, 0, line: "+10001", subscription: 1),
+                        sample(2, 86_400_000, line: "+10001", subscription: 1)]
+        XCTAssertEqual(
+            SourceFormatting.threadHeader(
+                for: crossDay[1], previous: crossDay[0], allLoaded: crossDay, moreEarlier: false,
+                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: dualSims
+            ),
+            nil
+        )
+
+        // Same phone number moved to another SIM slot triggers a source transition.
+        let slotSwitch = [sample(1, 0, line: "+10001", subscription: 1),
+                          sample(2, 60_000, line: "+10001", subscription: 2)]
+        XCTAssertEqual(
+            SourceFormatting.threadHeader(
+                for: slotSwitch[1], previous: slotSwitch[0], allLoaded: slotSwitch, moreEarlier: false,
+                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: dualSims
+            ),
+            "Home"
+        )
+
+        // Single-phone single-SIM unambiguous thread omits even the initial header, unless partial or historical.
+        let singleSim = [SIM(deviceID: "A", phone: "+10001", label: "Home", subscriptionID: 1)]
+        let oneMsg = [sample(1, 0, line: "+10001", subscription: 1)]
+        XCTAssertNil(
+            SourceFormatting.threadHeader(
+                for: oneMsg[0], previous: nil, allLoaded: oneMsg, moreEarlier: false,
+                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: singleSim
+            )
+        )
+        XCTAssertEqual(
+            SourceFormatting.threadHeader(
+                for: oneMsg[0], previous: nil, allLoaded: oneMsg, moreEarlier: true,
+                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: singleSim
+            ),
+            "Home"
+        )
+
+        // Duplicate SIM labels across two devices disambiguate with device name.
+        let duplicateLabels = [
+            SIM(deviceID: "A", phone: "+10001", label: "Main", subscriptionID: 1),
+            SIM(deviceID: "B", phone: "+10009", label: "Main", subscriptionID: 1)
+        ]
+        XCTAssertEqual(
+            SourceFormatting.shortLine(deviceID: "B", receiver: "+10009", devices: devices, sims: duplicateLabels),
+            "Phone B · Main"
+        )
     }
 }

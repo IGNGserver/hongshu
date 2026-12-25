@@ -113,10 +113,10 @@ struct SettingsView: View {
             }
             if let me = store.me {
                 LabeledContent("Hub", value: me.title)
-                if store.syncCursor < me.cursor {
+                if me.cursor > 0, store.syncCursor < me.cursor {
                     ProgressView(
                         "Catching up",
-                        value: Double(store.syncCursor),
+                        value: Double(max(0, store.syncCursor)),
                         total: Double(me.cursor)
                     )
                 }
@@ -161,7 +161,7 @@ struct SettingsView: View {
         } header: {
             Text("Privacy")
         } footer: {
-            Text("Previews hide recognized codes. In Conversations, pick a contact number to match in this window.")
+            Text("When unlocked, the app switcher shows the current screen, so visible messages, contacts, searches, and lines may appear in multitasking previews. Previews and collapsed cards hide recognized codes, and leaving the active app collapses revealed codes and passwords.")
         }
     }
 

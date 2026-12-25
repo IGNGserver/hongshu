@@ -24,6 +24,10 @@ LINES = [
     dict(device_id="phone-a", phone="+12025550101", label="Home", subscription_id=1),
     dict(device_id="phone-a", phone="+12025550102", label="Work", subscription_id=2),
 ]
+EXTRA_LINES = [
+    *LINES,
+    dict(device_id="phone-b", phone="+12025550199", label="Travel", subscription_id=3),
+]
 
 
 def now() -> int:
@@ -52,16 +56,65 @@ def sample_messages() -> list[dict]:
     return entries
 
 
+def rich_messages() -> list[dict]:
+    """Optional 9/1/8 synthetic dataset spanning multiple days, lines, directions and OTP states."""
+    base = now() - 90_000_000
+    specs = [
+        ("DEMO", "Yesterday check-in", base, EXTRA_LINES[0], "in", "Demo Contact", "", 0),
+        ("DEMO", "Same group follow-up", base + 120_000, EXTRA_LINES[0], "in", "Demo Contact", "", 0),
+        ("DEMO", "Switched to work card", base + 240_000, EXTRA_LINES[1], "in", "Demo Contact", "", 0),
+        ("DEMO", "Reply from source phone", base + 86_400_000, EXTRA_LINES[1], "out", "Demo Contact", "", 0),
+        ("DEMO", "Back on home card", base + 86_500_000, EXTRA_LINES[0], "in", "Demo Contact", "", 0),
+        ("+12025550999", "Package arrived at locker", base + 87_000_000, EXTRA_LINES[2], "in", "", "", 0),
+        ("TRAVEL", "Flight gate updated to B12", base + 87_600_000,
+         dict(device_id="phone-a", phone="+12025550177", label="", subscription_id=9), "in", "", "", 0),
+        ("CLOUD", "Historical notice", base + 88_000_000, EXTRA_LINES[0], "in", "Cloud Service", "", 0),
+        ("EXAMPLE", "Verification placeholder 000-000", base + 89_990_000, EXTRA_LINES[0], "in", "",
+         "000-000", base + 91_800_000),
+    ]
+    entries = []
+    for index, (sender, text, ts, line, direction, contact, otp, expiry) in enumerate(specs):
+        entries.append(dict(
+            id=index + 201, sender=sender, body=text, timestamp=ts,
+            device_id=line["device_id"], receiver=line["phone"], subscription_id=line["subscription_id"],
+            contact=contact, historical=False, direction=direction, analysis=dict(
+                otp=otp, expires_at=expiry, category="", manual=False,
+                state="pending", error="", revision=index + 1
+            )
+        ))
+    return entries
+
+
 class Session:
-    def __init__(self, target: str):
+    def __init__(self, target: str, scenario: str = "default", password: str | None = None):
         self.ui = target == "HongshuUITests"
+        self.scenario = scenario
         secret = secrets.token_urlsafe(24)
-        self.password = secret if self.ui else f"  测试 {secret}  "
+        self.password = password if password is not None else (secret if self.ui else f"  测试 {secret}  ")
         self.token = secrets.token_urlsafe(32)
-        self.name = "UI Test" if self.ui else "Connected Test"
+        if not self.ui:
+            self.name = "Connected Test"
+        elif scenario == "default":
+            self.name = "UI Test"
+        else:
+            self.name = f"UI Test:{scenario}"
         self.identity = device(secrets.token_hex(12), self.name, "ios")
-        self.head = 104 if self.ui else 103
-        self.messages = sample_messages()
+        if scenario == "nine":
+            self.messages = rich_messages()
+            self.head = self.messages[-1]["id"]
+            self.sims = EXTRA_LINES
+            self.devices = [device("phone-a", "Test Phone", "android"),
+                            device("phone-b", "Backup Phone", "android")]
+        elif scenario == "empty":
+            self.messages = []
+            self.head = 0
+            self.sims = LINES
+            self.devices = [device("phone-a", "Test Phone", "android")]
+        else:
+            self.messages = sample_messages()
+            self.head = 104 if self.ui else 103
+            self.sims = LINES
+            self.devices = [device("phone-a", "Test Phone", "android")]
         self.watermarks = {}
         self.revision = 1
         self.stage = "new"
@@ -126,6 +179,16 @@ class Handler(BaseHTTPRequestHandler):
                 if body == dict(name=session.name, kind="ios", password=session.password) and session.stage == "new":
                     session.stage = "login"
                     return self.reply(dict(device=session.identity, token=session.token), cookie=True)
+            name = body.get("name", "") if isinstance(body, dict) else ""
+            if (isinstance(body, dict) and body.get("kind") == "ios"
+                    and body.get("password") == self.server.ui_password
+                    and (name == "UI Test" or name.startswith("UI Test:"))):
+                scenario = name.split(":", 1)[1] if ":" in name else "default"
+                if scenario in ("default", "nine", "empty"):
+                    extra = Session("HongshuUITests", scenario=scenario, password=self.server.ui_password)
+                    extra.stage = "login"
+                    self.server.sessions.append(extra)
+                    return self.reply(dict(device=extra.identity, token=extra.token), cookie=True)
             return self.reply(dict(error="invalid_password"), 401)
         session = next((s for s in self.server.sessions
                         if self.headers.get("Authorization") == "Bearer " + s.token), None)
@@ -156,10 +219,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me":
             if session.stage == "login":
                 session.stage = "confirmed"
+            analysis_rev = max((m["analysis"]["revision"] for m in session.messages if m["id"] <= head), default=0)
             return self.reply(dict(
                 device=session.identity, cursor=head, epoch=EPOCH, title="Test Hub", version="0.0.1",
                 vapid_public_key="", push_subscribed=False, push_preview_mode="generic",
-                ai_enabled=False, ai_paused=False, metadata_revision=1, analysis_revision=head - 100,
+                ai_enabled=False, ai_paused=False, metadata_revision=1, analysis_revision=analysis_rev,
                 unread_count=session.unread(), global_watermark_id=0, features=FEATURES, call_cursor=0
             ))
         if path == "/api/ws":
@@ -169,8 +233,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/metadata":
             if query.get("since") == "1":
                 return self.reply(dict(revision=1, epoch=EPOCH, unchanged=True))
-            return self.reply(dict(revision=1, epoch=EPOCH, unchanged=False, contacts={}, sims=LINES,
-                                   devices=[device("phone-a", "Test Phone", "android"), session.identity]))
+            return self.reply(dict(revision=1, epoch=EPOCH, unchanged=False, contacts={}, sims=session.sims,
+                                   devices=[*session.devices, session.identity]))
         if path == "/api/read-state":
             if int(query.get("epoch", EPOCH)) != EPOCH:
                 return self.reply(dict(error="epoch_changed"), 409)
@@ -189,9 +253,10 @@ class Handler(BaseHTTPRequestHandler):
                 session.stage = "caught-up"
             return self.reply(dict(messages=items, cursor=cursor, more=cursor < head, epoch=EPOCH))
         if path == "/api/analysis":
+            analysis_rev = max((m["analysis"]["revision"] for m in session.messages if m["id"] <= head), default=0)
             items = [dict(id=m["id"], analysis=m["analysis"]) for m in session.messages
                      if m["id"] <= head and m["analysis"]["revision"] > int(query.get("after", 0))]
-            return self.reply(dict(items=items, cursor=head - 100, more=False, epoch=EPOCH))
+            return self.reply(dict(items=items, cursor=analysis_rev, more=False, epoch=EPOCH))
         matches = session.matching(query)
         if path == "/api/analysis/counts":
             codes = sum(bool(m["analysis"]["otp"]) for m in matches)
@@ -203,11 +268,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(dict(messages=matches[:limit], epoch=EPOCH))
             else:
                 latest = {row["sender"]: row for row in reversed(matches)}
-                rows = sorted(latest.values(), key=lambda m: -m["id"])[:limit]
+                ordered = sorted(latest.values(), key=lambda m: -m["id"])
+                cursor_id = int(query["cursor"]) if query.get("cursor", "").isdigit() else None
+                if cursor_id is not None:
+                    ordered = [m for m in ordered if m["id"] < cursor_id]
+                rows = ordered[:limit]
+                more = len(ordered) > limit
+                next_cursor = str(rows[-1]["id"]) if more and rows else ""
                 if path == "/api/recent":
                     return self.reply(dict(messages=rows, head=head, epoch=EPOCH))
                 heads = [dict(m, unread_count=session.unread(m["sender"])) for m in rows]
-                self.reply(dict(conversations=heads, more=False, head=head, next_cursor="", epoch=EPOCH))
+                self.reply(dict(conversations=heads, more=more, head=head, next_cursor=next_cursor, epoch=EPOCH))
             if session.ui and session.stage == "confirmed":
                 self.server.mark("ui")
             return
@@ -225,11 +296,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Sec-WebSocket-Accept", base64.b64encode(digest).decode())
         self.end_headers()
         self.close_connection = True
-        for head in range(session.head, 105):
+        target_end = 105 if session.scenario == "default" else session.head + 1
+        for head in range(session.head, target_end):
             if not session.ui and session.stage == "confirmed" and head == 104:
                 session.head = 104
                 session.stage = "changed"
-            data = json.dumps(dict(type="changed", cursor=head, analysis_revision=head - 100,
+            analysis_rev = max((m["analysis"]["revision"] for m in session.messages if m["id"] <= head), default=0)
+            data = json.dumps(dict(type="changed", cursor=head, analysis_revision=analysis_rev,
                                    call_cursor=0)).encode()
             if len(data) >= 126:
                 raise ValueError("expected a short change hint")
@@ -247,10 +320,13 @@ class Fixture(ThreadingHTTPServer):
         self.marker = marker
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.sessions = []
+        self.ui_password = ""
 
     def configure(self, project: Path, cleanup: ExitStack) -> None:
         for bundle in ("HongshuTests", "HongshuUITests"):
             session = Session(bundle)
+            if session.ui:
+                self.ui_password = session.password
             self.sessions.append(session)
             path = project / bundle / "Loopback.json"
             with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:

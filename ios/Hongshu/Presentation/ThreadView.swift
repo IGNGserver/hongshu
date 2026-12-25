@@ -6,7 +6,7 @@ struct ThreadView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsWindows
-    @Environment(\.readerReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Bindable var thread: ThreadState
     @State private var retry = 0
@@ -16,17 +16,39 @@ struct ThreadView: View {
     init(thread: ThreadState) { self.thread = thread }
 
     private var rows: PagedReader { thread.rows }
-    private var title: String {
-        scene.title(for: thread.sender, alias: rows.items.first?.contact ?? "", store: store)
+    private var peer: ResolvedPeer {
+        scene.resolvePeer(for: thread, store: store)
+    }
+
+    private var primaryState: ThreadPrimaryState {
+        ThreadPrimaryState.resolve(thread: thread, locked: store.locked)
     }
 
     var body: some View {
+        let state = primaryState
         Group {
-            if let selected = thread.focusedMessage {
+            switch state {
+            case .locked:
+                Color.clear
+            case let .focusedHit(selected):
                 ScrollView {
                     VStack(spacing: 16) {
                         Text("Selected message").font(.headline)
-                        bubble(selected, group: .isolated)
+                        let header = store.shortThreadSource(
+                            for: selected,
+                            previous: nil,
+                            allLoaded: [selected],
+                            moreEarlier: true,
+                            query: thread.scope.query,
+                            isolatedFocus: true
+                        )
+                        bubble(
+                            selected,
+                            group: .isolated,
+                            sourceHeader: header,
+                            showSentOrigin: selected.sent,
+                            newlyArrived: false
+                        )
                         Text("This result is outside the latest page of messages.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -35,11 +57,45 @@ struct ThreadView: View {
                     .padding()
                 }
                 .scrollDismissesKeyboard(.interactively)
-            } else {
-                reader
+            case let .failure(message):
+                ContentUnavailableView {
+                    Label("Unable to load", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(verbatim: message)
+                } actions: {
+                    Button("Try again") { retry += 1 }
+                        .designPrimaryAction()
+                }
+            case let .initialLoading(showIndicator):
+                ZStack {
+                    Color.clear
+                    if showIndicator {
+                        ProgressView("Loading messages…")
+                            .controlSize(.regular)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .empty:
+                ContentUnavailableView("No messages in this conversation", systemImage: "bubble.left")
+            case let .updatingStale(showIndicator):
+                reader(
+                    interactive: false,
+                    showUpdating: showIndicator,
+                    loadingEarlier: false,
+                    bannerError: nil,
+                    earlierError: nil
+                )
+            case let .messages(_, loadingEarlier, bannerError, earlierError):
+                reader(
+                    interactive: true,
+                    showUpdating: false,
+                    loadingEarlier: loadingEarlier,
+                    bannerError: bannerError,
+                    earlierError: earlierError
+                )
             }
         }
-        .navigationTitle(title)
+        .navigationTitle(peer.title)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) {
             if !thread.fullThread || rows.cached || thread.lookupFailed {
@@ -48,7 +104,12 @@ struct ThreadView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                ThreadHeader(title: title, sender: thread.sender, latest: thread.focusedMessage ?? rows.items.first)
+                ThreadHeader(
+                    peer: peer,
+                    sender: thread.sender,
+                    latest: rows.items.first,
+                    focused: thread.focusedMessage
+                )
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -80,13 +141,21 @@ struct ThreadView: View {
             }
         }
         .task(id: QueryRefresh(scope: thread.scope, revision: store.revision, retry: retry, active: phase == .active)) {
-            guard phase == .active else {
-                rows.cancel()
-                return
-            }
-            await thread.reload(from: store)
+            await thread.runQuery(
+                revision: store.revision,
+                retry: retry,
+                active: phase == .active,
+                from: store
+            )
         }
-        .refreshable { await reload() }
+        .refreshable {
+            await thread.pullToRefresh(
+                refreshHub: { await store.refresh() },
+                currentRevision: { store.revision },
+                retry: retry,
+                from: store
+            )
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
             rows.updateGrouping()
         }
@@ -113,11 +182,6 @@ struct ThreadView: View {
         } message: {
             Text(verbatim: readError ?? "")
         }
-    }
-
-    private func reload() async {
-        await store.refresh()
-        retry += 1
     }
 
     private var readAllowed: Bool {
@@ -158,34 +222,58 @@ struct ThreadView: View {
         .readerBarBackground(reduceTransparency: reduceTransparency)
     }
 
-    private var reader: some View {
-        ScrollView {
-            if let error = rows.error {
-                VStack {
-                    Label(error, systemImage: "exclamationmark.triangle")
+    private func reader(
+        interactive: Bool,
+        showUpdating: Bool,
+        loadingEarlier: Bool,
+        bannerError: String?,
+        earlierError: String?
+    ) -> some View {
+        let chronological = Array(rows.items.reversed())
+        return ScrollView {
+            if let bannerError {
+                VStack(spacing: 8) {
+                    DesignStatusBanner(message: bannerError, tone: .error)
                     Button("Try again") { retry += 1 }
                 }
                 .padding()
             }
-            if rows.loading {
-                ProgressView("Loading messages…").padding()
-            } else if rows.more {
-                Button("Load earlier messages") {
-                    Task { await rows.load(thread.scope, from: store, append: true) }
+            if showUpdating {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Updating results…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-                .frame(minHeight: 44)
-            } else if rows.items.isEmpty, rows.error == nil, rows.displayed != nil {
-                ContentUnavailableView("No messages in this conversation", systemImage: "bubble.left")
+                .frame(minHeight: 36)
+            }
+            if rows.more && interactive {
+                earlierSlot(loading: loadingEarlier, error: earlierError)
             }
             LazyVStack(spacing: 0) {
-                ForEach(rows.items.reversed()) { item in
-                    bubble(item, group: rows.grouping[item.id] ?? .isolated)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)),
-                                                removal: .identity))
+                ForEach(Array(chronological.enumerated()), id: \.element.id) { index, item in
+                    let previous = index > 0 ? chronological[index - 1] : nil
+                    let group = rows.grouping[item.id] ?? .isolated
+                    let sourceHeader = store.shortThreadSource(
+                        for: item,
+                        previous: previous,
+                        allLoaded: chronological,
+                        moreEarlier: rows.more,
+                        query: thread.scope.query,
+                        isolatedFocus: false
+                    )
+                    let directionChanged = previous.map { $0.direction != item.direction } ?? true
+                    let showSentOrigin = item.sent && group.starts && (directionChanged || contrast == .increased)
+                    bubble(
+                        item,
+                        group: group,
+                        sourceHeader: sourceHeader,
+                        showSentOrigin: showSentOrigin,
+                        newlyArrived: item.id == thread.insertedAtBottom
+                    )
                 }
             }
-            .animation(reduceMotion || thread.insertedAtBottom == nil ? nil
-                        : .spring(response: 0.30, dampingFraction: 0.88), value: thread.insertedAtBottom)
+            .disabled(!interactive)
             .scrollTargetLayout()
             .padding(.horizontal)
             .padding(.bottom)
@@ -200,8 +288,48 @@ struct ThreadView: View {
         }
     }
 
-    private func bubble(_ item: Message, group: MessageGrouping) -> some View {
-        MessageBubble(item: item, group: group, selected: item.id == thread.focusID) {
+    @ViewBuilder
+    private func earlierSlot(loading: Bool, error: String?) -> some View {
+        if loading {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Load earlier messages")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minHeight: 44)
+        } else if let error {
+            VStack(spacing: 6) {
+                DesignStatusBanner(message: error, tone: .error)
+                Button("Try again") {
+                    Task { await rows.load(thread.scope, from: store, append: true) }
+                }
+                .frame(minHeight: 44)
+            }
+            .padding(.horizontal)
+        } else {
+            Button("Load earlier messages") {
+                Task { await rows.load(thread.scope, from: store, append: true) }
+            }
+            .frame(minHeight: 44)
+        }
+    }
+
+    private func bubble(
+        _ item: Message,
+        group: MessageGrouping,
+        sourceHeader: String?,
+        showSentOrigin: Bool,
+        newlyArrived: Bool
+    ) -> some View {
+        MessageBubble(
+            item: item,
+            group: group,
+            sourceHeader: sourceHeader,
+            showSentOrigin: showSentOrigin,
+            selected: item.id == thread.focusID,
+            newlyArrived: newlyArrived
+        ) {
             thread.inspectID = item.id
         }
         // Keep the presentation tied to its source row even as new pages arrive.
@@ -215,5 +343,12 @@ struct ThreadView: View {
         .onDisappear {
             if thread.inspectID == item.id { thread.inspectID = nil }
         }
+    }
+}
+
+private extension ReaderScene {
+    func resolvePeer(for thread: ThreadState, store: ReaderStore) -> ResolvedPeer {
+        let alias = thread.focusedMessage?.contact ?? thread.rows.items.first(where: { !$0.contact.isEmpty })?.contact ?? ""
+        return resolvePeer(sender: thread.sender, alias: alias, store: store)
     }
 }

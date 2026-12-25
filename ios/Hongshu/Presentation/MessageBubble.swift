@@ -1,13 +1,12 @@
 import SwiftUI
+import UIKit
 
 /// Limit the proposal before measuring, so a short message keeps its intrinsic width.
-/// The adjacent fixed-size detail button has already consumed its share of the row.
 struct BubbleWidth: Layout {
     let large: Bool
 
     func limit(for available: CGFloat) -> CGFloat {
-        let row = available + (large ? 0 : DesignMetrics.minimumHitSize)
-        return max(0, min(available, DesignMetrics.bubbleMaxWidth, row * (large ? 0.92 : 0.78)))
+        max(0, min(available, DesignMetrics.bubbleMaxWidth, available * (large ? 0.92 : 0.78)))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -20,6 +19,52 @@ struct BubbleWidth: Layout {
     }
 }
 
+/// Gives the bubble the full row width proposal while allocating the remaining
+/// horizontal blank space on the same row as a non-overlapping action target.
+private struct MessageRowLayout: Layout {
+    let sent: Bool
+    let large: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let totalWidth = max(0, proposal.width ?? DesignMetrics.bubbleMaxWidth)
+        let maxBubbleWidth = BubbleWidth(large: large).limit(for: totalWidth)
+        let bubbleSize = subviews.first?.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil)) ?? .zero
+        return CGSize(width: totalWidth, height: max(bubbleSize.height, DesignMetrics.minimumHitSize))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let bubble = subviews.first else { return }
+        let maxBubbleWidth = BubbleWidth(large: large).limit(for: bounds.width)
+        let bubbleSize = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
+        let bubbleY = bounds.minY + (bounds.height - bubbleSize.height) / 2
+        let blankWidth = max(0, bounds.width - bubbleSize.width)
+
+        if sent {
+            if subviews.count > 1 {
+                subviews[1].place(
+                    at: CGPoint(x: bounds.minX, y: bounds.minY),
+                    proposal: ProposedViewSize(width: blankWidth, height: bounds.height)
+                )
+            }
+            bubble.place(
+                at: CGPoint(x: bounds.maxX - bubbleSize.width, y: bubbleY),
+                proposal: ProposedViewSize(bubbleSize)
+            )
+        } else {
+            bubble.place(
+                at: CGPoint(x: bounds.minX, y: bubbleY),
+                proposal: ProposedViewSize(bubbleSize)
+            )
+            if subviews.count > 1 {
+                subviews[1].place(
+                    at: CGPoint(x: bounds.minX + bubbleSize.width, y: bounds.minY),
+                    proposal: ProposedViewSize(width: blankWidth, height: bounds.height)
+                )
+            }
+        }
+    }
+}
+
 struct MessageBubble: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
@@ -28,21 +73,35 @@ struct MessageBubble: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var phase
+    @Environment(\.readerReduceMotion) private var reduceMotion
     let item: Message
     let group: MessageGrouping
+    var sourceHeader: String? = nil
+    var showSentOrigin = false
     let selected: Bool
+    var newlyArrived = false
     let inspect: () -> Void
     @State private var reveal = false
-    @State private var copying = false
-    @State private var failure: String?
-    @State private var success = 0
-    @State private var errors = 0
+    @State private var copyController = CodeCopyController()
+    @State private var arrivalRevealed = true
 
-    init(item: Message, group: MessageGrouping, selected: Bool, inspect: @escaping () -> Void) {
+    init(
+        item: Message,
+        group: MessageGrouping,
+        sourceHeader: String? = nil,
+        showSentOrigin: Bool = false,
+        selected: Bool,
+        newlyArrived: Bool = false,
+        inspect: @escaping () -> Void
+    ) {
         self.item = item
         self.group = group
+        self.sourceHeader = sourceHeader
+        self.showSentOrigin = showSentOrigin
         self.selected = selected
+        self.newlyArrived = newlyArrived
         self.inspect = inspect
+        self._arrivalRevealed = State(initialValue: !newlyArrived)
     }
 
     private var large: Bool { typeSize.isAccessibilitySize }
@@ -50,6 +109,10 @@ struct MessageBubble: View {
     private var theme: HongshuTheme { HongshuTheme(scheme: scheme) }
     private var shape: MessageBubbleShape {
         MessageBubbleShape(group: group, tailOnRight: item.sent != (direction == .rightToLeft))
+    }
+
+    private var codeAvailable: Bool {
+        item.codeAvailable(at: scene.now == 0 ? store.now : scene.now)
     }
 
     private var dateLabel: String {
@@ -66,47 +129,70 @@ struct MessageBubble: View {
         return "\(day) \(date.formatted(date: .omitted, time: .shortened))"
     }
 
+    private var spokenSummary: String {
+        var parts = [
+            item.directionLabel,
+            item.receivedDate.formatted(),
+            store.sourceLabel(item)
+        ]
+        if item.containsCode {
+            parts.append(String(localized: "Verification code"))
+            if !codeAvailable {
+                parts.append(String(localized: "Expired"))
+            } else if item.analysis.expiresAt > 0 {
+                let expiry = Date(timeIntervalSince1970: Double(item.analysis.expiresAt) / 1000)
+                parts.append(String(localized: "Expires \(expiry.formatted(date: .abbreviated, time: .shortened))"))
+            } else {
+                parts.append(String(localized: "Expiry unknown"))
+            }
+        } else {
+            parts.append(item.body)
+        }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         VStack(spacing: 5) {
             if group.showTime {
                 Text(verbatim: dateLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
                     .accessibilityAddTraits(.isHeader)
             }
-            if group.showSource {
-                Label(store.sourceLabel(item), systemImage: "simcard")
+            if let sourceHeader, !sourceHeader.isEmpty {
+                Label(sourceHeader, systemImage: "simcard")
                     .font(.caption)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
             }
-            VStack(alignment: alignment, spacing: 2) {
-                HStack(alignment: .bottom, spacing: 0) {
-                    if item.sent && !large { info }
-                    BubbleWidth(large: large) {
-                        // Only the protected bubble delegates its entire surface to
-                        // the menu. Plain body text keeps native text selection.
-                        if item.containsCode {
-                            bubble.contextMenu { actions } preview: { menuPreview }
-                        } else {
-                            bubble
-                        }
-                    }
-                    if !item.sent && !large { info }
-                }
-                if large { info }
-                if group.ends {
-                    Text(verbatim: "\(item.directionLabel) · \(item.receivedDate.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption2.monospacedDigit())
+            VStack(alignment: alignment, spacing: 3) {
+                if showSentOrigin {
+                    Text("Sent by source phone")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, DesignMetrics.spacing8)
-                        .contentShape(Rectangle())
-                        .contextMenu { actions } preview: { menuPreview }
                 }
-                if let failure {
+
+                MessageRowLayout(sent: item.sent, large: large) {
+                    if item.containsCode {
+                        bubbleSurface
+                            .contextMenu { actions } preview: { menuPreview }
+                    } else {
+                        bubbleSurface
+                    }
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: inspect)
+                        .contextMenu { actions } preview: { menuPreview }
+                        .accessibilityHidden(true)
+                }
+
+                if let failure = copyController.failure {
                     Label(failure, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(theme.destructive)
+                        .padding(.horizontal, DesignMetrics.spacing4)
                         .accessibilityLabel("Unable to copy")
                         .accessibilityValue(Text(verbatim: failure))
                 }
@@ -114,29 +200,48 @@ struct MessageBubble: View {
             .frame(maxWidth: .infinity, alignment: item.sent ? .trailing : .leading)
         }
         .padding(.top, group.gap)
+        .opacity(reduceMotion || arrivalRevealed ? 1 : 0)
+        .offset(y: reduceMotion || arrivalRevealed ? 0 : 3)
+        .onAppear {
+            if !arrivalRevealed {
+                if reduceMotion {
+                    arrivalRevealed = true
+                } else {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        arrivalRevealed = true
+                    }
+                }
+            }
+        }
+        .onChange(of: newlyArrived) { _, fresh in
+            if fresh, !reduceMotion {
+                arrivalRevealed = false
+                withAnimation(.easeOut(duration: 0.22)) {
+                    arrivalRevealed = true
+                }
+            } else {
+                arrivalRevealed = true
+            }
+        }
+        .onChange(of: item.id) {
+            reveal = false
+            copyController.reset()
+        }
         .onChange(of: item.analysis) { reveal = false }
         .onChange(of: phase) { if phase != .active { reveal = false } }
-        .designHaptic(.error, trigger: errors)
-        .designHaptic(.success, trigger: success)
+        .onDisappear { copyController.reset() }
+        .designHaptic(.error, trigger: copyController.failureTrigger)
+        .designHaptic(.success, trigger: copyController.successTrigger)
     }
 
-    private var bubble: some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private var bubbleSurface: some View {
+        VStack(alignment: .leading, spacing: item.containsCode ? 8 : 5) {
             if selected {
-                Label("Selected message", systemImage: "scope").font(.footnote.weight(.semibold))
+                Label("Selected message", systemImage: "scope")
+                    .font(.footnote.weight(.semibold))
             }
             if item.containsCode {
-                if reveal && phase == .active {
-                    Text(verbatim: item.body).privacySensitive()
-                    Text(verbatim: item.analysis.otp)
-                        .font(.title2.monospacedDigit().weight(.medium))
-                        .privacySensitive()
-                }
-                Button(reveal ? String(localized: "Hide verification code") : String(localized: "Reveal verification code")) {
-                    reveal.toggle()
-                }
-                .frame(minHeight: 44)
-                CodeControls(item: item)
+                otpCardContent
             } else {
                 Text(verbatim: item.body)
                     .font(.body)
@@ -146,7 +251,7 @@ struct MessageBubble: View {
         .foregroundStyle(item.sent ? theme.onAccent : theme.onIncoming)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, DesignMetrics.bubbleHorizontalPadding)
-        .padding(.vertical, DesignMetrics.bubbleVerticalPadding)
+        .padding(.vertical, item.containsCode ? 11 : DesignMetrics.bubbleVerticalPadding)
         .padding(item.sent ? .trailing : .leading, group.ends ? DesignMetrics.bubbleTailWidth : 0)
         .background(item.sent ? theme.outgoing : theme.incoming, in: shape)
         .overlay {
@@ -156,9 +261,13 @@ struct MessageBubble: View {
             }
         }
         .contentShape(shape)
+        .onTapGesture {
+            if !item.containsCode { inspect() }
+        }
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("message.bubble")
         .accessibilitySortPriority(1)
-        .accessibilityLabel(Text(verbatim: "\(item.directionLabel), \(item.receivedDate.formatted()), \(store.sourceLabel(item))"))
+        .accessibilityLabel(Text(verbatim: spokenSummary))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: Text("Message details")) { inspect() }
         .accessibilityActions {
@@ -166,31 +275,105 @@ struct MessageBubble: View {
         }
     }
 
-    private var info: some View {
-        Button(action: inspect) {
-            Label("Message details", systemImage: "info.circle")
-                .labelStyle(.iconOnly)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(minWidth: DesignMetrics.minimumHitSize, minHeight: 46)
-                .contentShape(Rectangle())
+    @ViewBuilder
+    private var otpCardContent: some View {
+        let headerTitle = Label("Verification code", systemImage: "number.square")
+            .font(.subheadline.weight(.semibold))
+        let validity = CodeValidityDisplay.label(for: item, available: codeAvailable)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+
+        Group {
+            if large {
+                VStack(alignment: .leading, spacing: 4) {
+                    headerTitle
+                    validity
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        headerTitle
+                        Spacer(minLength: 8)
+                        validity
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        headerTitle
+                        validity
+                    }
+                }
+            }
         }
-        .fixedSize()
-        .accessibilityIdentifier("message.info")
-        .contextMenu { actions } preview: { menuPreview }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: inspect)
+
+        if reveal && phase == .active {
+            VStack(alignment: .leading, spacing: 6) {
+                if !item.analysis.otp.isEmpty {
+                    Text(verbatim: item.analysis.otp)
+                        .font(.title2.monospacedDigit().weight(.semibold))
+                        .privacySensitive()
+                }
+                Text(verbatim: item.body)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .privacySensitive()
+            }
+            .padding(.vertical, 2)
+        }
+
+        if large {
+            VStack(alignment: .leading, spacing: 8) {
+                otpButtons
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    otpButtons
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    otpButtons
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var otpButtons: some View {
+        Button {
+            guard phase == .active else { return }
+            reveal.toggle()
+        } label: {
+            Label(
+                reveal ? String(localized: "Hide") : String(localized: "Show"),
+                systemImage: reveal ? "eye.slash" : "eye"
+            )
+            .font(.subheadline.weight(.medium))
+            .frame(minWidth: DesignMetrics.minimumHitSize, minHeight: DesignMetrics.minimumHitSize)
+            .contentShape(Rectangle())
+        }
+        .designSecondaryAction()
+        .accessibilityLabel(reveal ? Text("Hide verification code") : Text("Reveal verification code"))
+        .accessibilityIdentifier(reveal ? "code.hide" : "code.reveal")
+
+        if codeAvailable {
+            CodeCopyButton(controller: copyController, prominent: true, action: triggerCopy)
+        }
     }
 
     private var canCopy: Bool {
-        !copying && phase == .active
-            && (!item.containsCode || item.codeAvailable(at: scene.now == 0 ? store.now : scene.now))
+        !copyController.copying && phase == .active && (!item.containsCode || codeAvailable)
     }
 
     private var copyAction: some View {
-        Button(item.containsCode ? String(localized: "Copy code") : String(localized: "Copy text"),
-               systemImage: "doc.on.doc", action: copy)
+        Button(
+            item.containsCode ? String(localized: "Copy code") : String(localized: "Copy text"),
+            systemImage: "doc.on.doc",
+            action: triggerCopy
+        )
     }
 
-    @ViewBuilder private var actions: some View {
+    @ViewBuilder
+    private var actions: some View {
         Button("Message details", systemImage: "info.circle", action: inspect)
         if canCopy { copyAction }
     }
@@ -199,20 +382,13 @@ struct MessageBubble: View {
         Label("Message details", systemImage: "envelope").padding()
     }
 
-    private func copy() {
+    private func triggerCopy() {
         guard canCopy else { return }
-        failure = nil
-        copying = true
-        Task {
-            defer { copying = false }
-            do {
-                try await store.copy(item, sceneID: scene.id, textOnly: !item.containsCode)
-                success += 1
-                UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
-            } catch {
-                failure = error.localizedDescription
-                errors += 1
-            }
-        }
+        copyController.perform(
+            item: item,
+            textOnly: !item.containsCode,
+            store: store,
+            sceneID: scene.id
+        )
     }
 }
