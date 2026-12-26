@@ -8,13 +8,24 @@ struct HongshuApp: App {
     @UIApplicationDelegateAdaptor(HubAppDelegate.self) private var delegate
     @State private var updater = Updater()
 
+    // Hosted tests use their own stores and disposable Hub. Avoid starting
+    // session restoration, update checks and network monitoring alongside them.
+    #if DEBUG && targetEnvironment(simulator)
+    fileprivate static let isHostedUnitTests =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil &&
+        ProcessInfo.processInfo.environment["HONGSHU_UI_PORT"] == nil
+    #else
+    fileprivate static let isHostedUnitTests = false
+    #endif
+
     var body: some Scene {
-        WindowGroup {
-            ReaderWindow(initialRoute: nil)
-                .environment(delegate.store)
-                .environment(updater)
-        }
-        WindowGroup(for: UUID.self) { $route in
+        WindowGroup { window(route: nil) }
+        WindowGroup(for: UUID.self) { $route in window(route: route) }
+    }
+
+    @ViewBuilder
+    private func window(route: UUID?) -> some View {
+        if !Self.isHostedUnitTests {
             ReaderWindow(initialRoute: route)
                 .environment(delegate.store)
                 .environment(updater)
@@ -109,6 +120,7 @@ final class HubAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationC
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if HongshuApp.isHostedUnitTests { return true }
         UNUserNotificationCenter.current().delegate = self
         if let id = DevicePlatform.refreshID {
             let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { [weak self] task in

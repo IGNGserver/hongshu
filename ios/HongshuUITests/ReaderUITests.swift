@@ -143,7 +143,19 @@ final class ReaderUITests: XCTestCase {
         for index in 0..<3 {
             let item = bubbles.element(boundBy: index)
             XCTAssertTrue(item.waitForExistence(timeout: 5))
-            item.tap()
+            XCTAssertGreaterThanOrEqual(item.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+            if index == 0 {
+                // H1: Ordinary message bubble surface directly presents Hongshu's context menu.
+                item.press(forDuration: 1.0)
+                let copyText = app.buttons["Copy text"].firstMatch
+                XCTAssertTrue(copyText.waitForExistence(timeout: 5))
+                let detailsAction = app.buttons["Message details"].firstMatch
+                XCTAssertTrue(detailsAction.exists)
+                detailsAction.tap()
+            } else {
+                item.tap()
+            }
             let done = app.buttons["details.close"]
             XCTAssertTrue(done.waitForExistence(timeout: 8))
             let lineDetail = app.descendants(matching: .any)["details.line"].firstMatch

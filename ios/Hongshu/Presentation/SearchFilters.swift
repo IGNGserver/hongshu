@@ -93,7 +93,11 @@ extension BrowserState {
         return count.formatted()
     }
 
-    func loadTotals(for request: CountRequest?, from store: ReaderStore) async {
+    func loadTotals(
+        for request: CountRequest?,
+        from store: ReaderStore,
+        isStillActive: () -> Bool
+    ) async {
         guard let request else {
             totalsKey = nil
             totals = [:]
@@ -106,7 +110,11 @@ extension BrowserState {
             try await Task.sleep(for: .milliseconds(300))
             let result = try await store.counts(request.query)
             guard !Task.isCancelled,
-                  countRequest(identity: store.identity, revision: store.revision, online: store.online) == request
+                  countRequest(
+                      identity: store.identity,
+                      revision: store.revision,
+                      online: store.online && isStillActive()
+                  ) == request
             else { return }
             totals = result
             totalsKey = request
@@ -219,7 +227,7 @@ struct MessageFilterMenu: View {
                 .accessibilityIdentifier("filters.editSender")
 
                 if browser.hasFilters {
-                    Button("Clear Filters", systemImage: "xmark.circle") {
+                    Button("Clear filters", systemImage: "xmark.circle") {
                         browser.clearFilters()
                     }
                     .accessibilityIdentifier("filters.clear")

@@ -163,7 +163,7 @@ enum ThreadPrimaryState: Equatable, Sendable {
         let matchesScope = rows.displayed == target
         let currentError = rows.errorScope == target ? rows.error : nil
 
-        if matchesScope, !thread.resolvingFocus, let focused = thread.focusedMessage {
+        if matchesScope, !thread.initialFocusLoad, let focused = thread.focusedMessage {
             return .focusedHit(focused)
         }
 
@@ -172,7 +172,7 @@ enum ThreadPrimaryState: Equatable, Sendable {
         }
 
         if thread.resolvingFocus || !matchesScope {
-            if rows.items.isEmpty || thread.focusID != nil {
+            if rows.items.isEmpty || thread.initialFocusLoad {
                 return .initialLoading(showIndicator: thread.indicatorVisible)
             }
             return .updatingStale(showIndicator: thread.indicatorVisible)

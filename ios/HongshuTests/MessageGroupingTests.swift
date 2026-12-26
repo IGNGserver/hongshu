@@ -89,6 +89,23 @@ final class MessageGroupingTests: XCTestCase {
         XCTAssertEqual(BubbleWidth(large: false).limit(for: 400), 312, accuracy: 0.001)
         XCTAssertEqual(BubbleWidth(large: true).limit(for: 400), 368, accuracy: 0.001)
         XCTAssertEqual(BubbleWidth(large: true).limit(for: 1200), 520)
+
+        for (width, large) in [(320.0, false), (320.0, true), (390.0, false), (390.0, true), (720.0, true)] {
+            let host = UIHostingController(
+                rootView: BubbleWidth(large: large) {
+                    Text(verbatim: "1")
+                        .frame(
+                            minWidth: DesignMetrics.minimumHitSize,
+                            minHeight: DesignMetrics.minimumHitSize,
+                            alignment: .leading
+                        )
+                }
+            )
+            let measured = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+            XCTAssertGreaterThanOrEqual(measured.width, DesignMetrics.minimumHitSize)
+            XCTAssertLessThanOrEqual(measured.width, BubbleWidth(large: large).limit(for: width))
+            XCTAssertGreaterThanOrEqual(measured.height, DesignMetrics.minimumHitSize)
+        }
     }
 
     func testThreadSourceHeadersDeduplicateSameRouteAndMarkTransitions() {
@@ -166,5 +183,98 @@ final class MessageGroupingTests: XCTestCase {
             SourceFormatting.shortLine(deviceID: "B", receiver: "+10009", devices: devices, sims: duplicateLabels),
             "Phone B · Main"
         )
+    }
+
+    func testShortLineTruncatesLongNamesBeforeLineAndTailDisambiguators() {
+        // Long device names that differ only at the end still preserve both disambiguation and line label.
+        let numberedPhones = [
+            Device(id: "p1", name: "My Primary Android Phone 1", kind: "android",
+                   admin: false, upload: true, notify: false, revoked: false, createdAt: 1),
+            Device(id: "p2", name: "My Primary Android Phone 2", kind: "android",
+                   admin: false, upload: true, notify: false, revoked: false, createdAt: 1)
+        ]
+        let duplicateMain = [
+            SIM(deviceID: "p1", phone: "+12025550101", label: "Main", subscriptionID: 1),
+            SIM(deviceID: "p2", phone: "+12025550102", label: "Main", subscriptionID: 1)
+        ]
+        let phoneOneMain = SourceFormatting.shortLine(
+            deviceID: "p1", receiver: "+12025550101", devices: numberedPhones, sims: duplicateMain
+        )
+        let phoneTwoMain = SourceFormatting.shortLine(
+            deviceID: "p2", receiver: "+12025550102", devices: numberedPhones, sims: duplicateMain
+        )
+        XCTAssertLessThanOrEqual(phoneOneMain.count, 20)
+        XCTAssertLessThanOrEqual(phoneTwoMain.count, 20)
+        XCTAssertTrue(phoneOneMain.hasSuffix("· Main"), "Unexpected label: \(phoneOneMain)")
+        XCTAssertTrue(phoneTwoMain.hasSuffix("· Main"), "Unexpected label: \(phoneTwoMain)")
+        XCTAssertNotEqual(phoneOneMain, phoneTwoMain)
+
+        // Same device with two long identically labeled SIMs preserves tail digits.
+        let samePhoneLongLabels = [
+            SIM(deviceID: "p1", phone: "+12025550101", label: "China Mobile Primary Business Card", subscriptionID: 1),
+            SIM(deviceID: "p1", phone: "+12025550102", label: "China Mobile Primary Business Card", subscriptionID: 2)
+        ]
+        let simOne = SourceFormatting.shortLine(
+            deviceID: "p1", receiver: "+12025550101", devices: [numberedPhones[0]], sims: samePhoneLongLabels
+        )
+        let simTwo = SourceFormatting.shortLine(
+            deviceID: "p1", receiver: "+12025550102", devices: [numberedPhones[0]], sims: samePhoneLongLabels
+        )
+        XCTAssertLessThanOrEqual(simOne.count, 20)
+        XCTAssertLessThanOrEqual(simTwo.count, 20)
+        XCTAssertTrue(simOne.hasSuffix("· 0101"), "Unexpected label: \(simOne)")
+        XCTAssertTrue(simTwo.hasSuffix("· 0102"), "Unexpected label: \(simTwo)")
+        XCTAssertNotEqual(simOne, simTwo)
+
+        // Two long device names that match at both prefix and suffix fall back to tail-digit disambiguation.
+        let collidingPhones = [
+            Device(id: "c1", name: "Corporate Fleet Android Alpha Model", kind: "android",
+                   admin: false, upload: true, notify: false, revoked: false, createdAt: 1),
+            Device(id: "c2", name: "Corporate Fleet Android Bravo Model", kind: "android",
+                   admin: false, upload: true, notify: false, revoked: false, createdAt: 1)
+        ]
+        let collidingMain = [
+            SIM(deviceID: "c1", phone: "+12025550101", label: "Main", subscriptionID: 1),
+            SIM(deviceID: "c2", phone: "+12025550102", label: "Main", subscriptionID: 1)
+        ]
+        let fleetOne = SourceFormatting.shortLine(
+            deviceID: "c1", receiver: "+12025550101", devices: collidingPhones, sims: collidingMain
+        )
+        let fleetTwo = SourceFormatting.shortLine(
+            deviceID: "c2", receiver: "+12025550102", devices: collidingPhones, sims: collidingMain
+        )
+        XCTAssertLessThanOrEqual(fleetOne.count, 20)
+        XCTAssertLessThanOrEqual(fleetTwo.count, 20)
+        XCTAssertTrue(fleetOne.contains("· Main · 0101"), "Unexpected label: \(fleetOne)")
+        XCTAssertTrue(fleetTwo.contains("· Main · 0102"), "Unexpected label: \(fleetTwo)")
+        XCTAssertNotEqual(fleetOne, fleetTwo)
+
+        // All three components compete for the same 20-character budget.
+        let longLabel = "Primary Business Card"
+        let longLines = collidingMain.map {
+            SIM(deviceID: $0.deviceID, phone: $0.phone, label: longLabel, subscriptionID: 1)
+        }
+        let compact = SourceFormatting.shortLine(
+            deviceID: "c1", receiver: longLines[0].phone, devices: collidingPhones, sims: longLines
+        )
+        XCTAssertLessThanOrEqual(compact.count, 20)
+        XCTAssertTrue(compact.hasSuffix("· 0101"))
+
+        // Unlabeled SIMs with colliding tail digits across long-named devices keep the tail digits intact.
+        let unlabeled = [
+            SIM(deviceID: "p1", phone: "+12025550101", label: "", subscriptionID: 1),
+            SIM(deviceID: "p2", phone: "+13035550101", label: "", subscriptionID: 1)
+        ]
+        let unlabeledOne = SourceFormatting.shortLine(
+            deviceID: "p1", receiver: "+12025550101", devices: numberedPhones, sims: unlabeled
+        )
+        let unlabeledTwo = SourceFormatting.shortLine(
+            deviceID: "p2", receiver: "+13035550101", devices: numberedPhones, sims: unlabeled
+        )
+        XCTAssertLessThanOrEqual(unlabeledOne.count, 20)
+        XCTAssertLessThanOrEqual(unlabeledTwo.count, 20)
+        XCTAssertTrue(unlabeledOne.hasSuffix("· 0101"), "Unexpected label: \(unlabeledOne)")
+        XCTAssertTrue(unlabeledTwo.hasSuffix("· 0101"), "Unexpected label: \(unlabeledTwo)")
+        XCTAssertNotEqual(unlabeledOne, unlabeledTwo)
     }
 }

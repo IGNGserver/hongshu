@@ -20,6 +20,11 @@ struct ReaderView: View {
     }
 }
 
+private struct ExpiryClockKey: Equatable {
+    let active: Bool
+    let revision: Int
+}
+
 private struct Workspace: View {
     @Environment(ReaderStore.self) private var store
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -76,10 +81,10 @@ private struct Workspace: View {
             compactColumn = visible ? .detail : .content
         }
         .onDisappear { store.showing(nil, sceneID: scene.id) }
-        .task(id: phase) {
+        .task(id: ExpiryClockKey(active: phase == .active, revision: store.revision)) {
             guard phase == .active else { return }
             // One clock for the whole visible scene, waking early for the nearest
-            // visible code deadline. Copy still rechecks online before pasteboard write.
+            // visible code deadline and rescheduling whenever new messages arrive.
             while !Task.isCancelled {
                 let current = store.now
                 scene.now = current
@@ -91,9 +96,6 @@ private struct Workspace: View {
                 }
             }
         }
-        .onChange(of: store.revision) {
-            if phase == .active { scene.now = store.now }
-        }
     }
 
     private var stack: some View {
@@ -102,7 +104,7 @@ private struct Workspace: View {
                 .navigationDestination(for: CompactRoute.self) { route in
                     switch route {
                     case .codes: BrowserView(browser: scene.codes)
-                    case .sources: SourceList(compact: true)
+                    case .sources: SourceList()
                     case .sourceDetail:
                         if let id = scene.selectedSource { SourceDetail(deviceID: id) }
                     case .settings: SettingsView()
@@ -125,7 +127,7 @@ private struct Workspace: View {
                 switch scene.destination {
                 case .conversations: BrowserView(browser: scene.inbox, compact: false)
                 case .codes: BrowserView(browser: scene.codes, compact: false)
-                case .sources: SourceList(compact: false)
+                case .sources: SourceList()
                 }
             }
             .navigationSplitViewColumnWidth(min: typeSize.isAccessibilitySize ? 400 : 310,

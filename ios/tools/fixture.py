@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -337,6 +338,15 @@ class Fixture(ThreadingHTTPServer):
         self.marker.with_suffix("." + name).write_text("ok\n")
 
 
+def simulator_udid(command: list[str]) -> str | None:
+    for index, token in enumerate(command[:-1]):
+        if token == "-destination":
+            match = re.search(r"(?:^|,)id=([A-Fa-f0-9-]{36})(?:,|$)", command[index + 1])
+            if match:
+                return match.group(1)
+    return None
+
+
 def run_tests(project: Path, marker: Path, command: list[str]) -> int:
     # A cold simulator can starve a background Python process. Bind and prepare
     # both bundles before invoking Xcode, without polling a startup deadline.
@@ -355,7 +365,20 @@ def run_tests(project: Path, marker: Path, command: list[str]) -> int:
 
             # Use separate test sessions so the hosted test app exits before
             # the UI runner starts. Both sessions share the same time budget.
+            # Settle cold simulator boot/migration before ConnectedTests starts
+            # its URLSession timeouts.
             deadline = time.monotonic() + 20 * 60
+            udid = simulator_udid(command)
+            if udid:
+                phase = "bootstatus"
+                remaining = max(0, deadline - time.monotonic())
+                print(f"Settling simulator {udid} ({remaining:.0f}s remaining).", flush=True)
+                boot = subprocess.run(
+                    ["xcrun", "simctl", "bootstatus", udid, "-b"],
+                    timeout=remaining,
+                )
+                if boot.returncode:
+                    return boot.returncode
             for phase in ("HongshuTests", "HongshuUITests"):
                 remaining = max(0, deadline - time.monotonic())
                 print(f"Testing {phase} ({remaining:.0f}s remaining).", flush=True)

@@ -19,52 +19,6 @@ struct BubbleWidth: Layout {
     }
 }
 
-/// Gives the bubble the full row width proposal while allocating the remaining
-/// horizontal blank space on the same row as a non-overlapping action target.
-private struct MessageRowLayout: Layout {
-    let sent: Bool
-    let large: Bool
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let totalWidth = max(0, proposal.width ?? DesignMetrics.bubbleMaxWidth)
-        let maxBubbleWidth = BubbleWidth(large: large).limit(for: totalWidth)
-        let bubbleSize = subviews.first?.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil)) ?? .zero
-        return CGSize(width: totalWidth, height: max(bubbleSize.height, DesignMetrics.minimumHitSize))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let bubble = subviews.first else { return }
-        let maxBubbleWidth = BubbleWidth(large: large).limit(for: bounds.width)
-        let bubbleSize = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
-        let bubbleY = bounds.minY + (bounds.height - bubbleSize.height) / 2
-        let blankWidth = max(0, bounds.width - bubbleSize.width)
-
-        if sent {
-            if subviews.count > 1 {
-                subviews[1].place(
-                    at: CGPoint(x: bounds.minX, y: bounds.minY),
-                    proposal: ProposedViewSize(width: blankWidth, height: bounds.height)
-                )
-            }
-            bubble.place(
-                at: CGPoint(x: bounds.maxX - bubbleSize.width, y: bubbleY),
-                proposal: ProposedViewSize(bubbleSize)
-            )
-        } else {
-            bubble.place(
-                at: CGPoint(x: bounds.minX, y: bubbleY),
-                proposal: ProposedViewSize(bubbleSize)
-            )
-            if subviews.count > 1 {
-                subviews[1].place(
-                    at: CGPoint(x: bounds.minX + bubbleSize.width, y: bounds.minY),
-                    proposal: ProposedViewSize(width: blankWidth, height: bounds.height)
-                )
-            }
-        }
-    }
-}
-
 struct MessageBubble: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
@@ -174,17 +128,15 @@ struct MessageBubble: View {
                         .padding(.horizontal, DesignMetrics.spacing8)
                 }
 
-                MessageRowLayout(sent: item.sent, large: large) {
-                    if item.containsCode {
-                        bubbleSurface
-                            .contextMenu { actions } preview: { menuPreview }
-                    } else {
-                        bubbleSurface
-                    }
+                BubbleWidth(large: large) {
+                    bubbleSurface
+                        .contextMenu { actions } preview: { menuPreview }
+                }
+                .frame(maxWidth: .infinity, alignment: item.sent ? .trailing : .leading)
+                .background {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture(perform: inspect)
-                        .contextMenu { actions } preview: { menuPreview }
                         .accessibilityHidden(true)
                 }
 
@@ -253,6 +205,7 @@ struct MessageBubble: View {
         .padding(.horizontal, DesignMetrics.bubbleHorizontalPadding)
         .padding(.vertical, item.containsCode ? 11 : DesignMetrics.bubbleVerticalPadding)
         .padding(item.sent ? .trailing : .leading, group.ends ? DesignMetrics.bubbleTailWidth : 0)
+        .frame(minWidth: DesignMetrics.minimumHitSize, minHeight: DesignMetrics.minimumHitSize, alignment: .leading)
         .background(item.sent ? theme.outgoing : theme.incoming, in: shape)
         .overlay {
             if selected || contrast == .increased {
@@ -260,6 +213,7 @@ struct MessageBubble: View {
                 if selected { shape.inset(by: -2).stroke(.tint, lineWidth: 1) }
             }
         }
+        .contentShape(.contextMenuPreview, shape)
         .contentShape(shape)
         .onTapGesture {
             if !item.containsCode { inspect() }

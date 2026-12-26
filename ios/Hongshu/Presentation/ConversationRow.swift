@@ -100,11 +100,20 @@ struct ConversationRow: View {
     @ViewBuilder
     private var previewText: some View {
         if let sourcePrefix, !sourcePrefix.isEmpty {
-            Text("\(Text(verbatim: "\(sourcePrefix) · ").foregroundStyle(.tertiary))\(Text(verbatim: preview).foregroundStyle(.secondary))")
+            Text(composedPreview(prefix: sourcePrefix))
         } else {
             Text(verbatim: preview)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func composedPreview(prefix: String) -> AttributedString {
+        var result = AttributedString("\(prefix) · ")
+        result.foregroundColor = Color(uiColor: .tertiaryLabel)
+        var body = AttributedString(preview)
+        body.foregroundColor = Color(uiColor: .secondaryLabel)
+        result.append(body)
+        return result
     }
 }
 

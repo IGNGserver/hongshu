@@ -96,7 +96,11 @@ struct BrowserView: View {
         .alert("Choose a complete phone number", isPresented: $browser.invalidNumber) {
             Button("OK", role: .cancel) {}
         }
-        .task(id: counts) { await browser.loadTotals(for: counts, from: store) }
+        .task(id: counts) {
+            await browser.loadTotals(for: counts, from: store) {
+                phase == .active && scene.destination == browser.destination
+            }
+        }
         .task(id: QueryRefresh(scope: browser.scope, revision: store.revision, retry: retry, active: phase == .active)) {
             await browser.runQuery(
                 revision: store.revision,
@@ -377,8 +381,10 @@ struct BrowserView: View {
             }
             if browser.hasFilters {
                 ScopeLabel(query: browser.scope.query, includePeer: true)
-                Button("Clear filters") { browser.clearFilters() }
-                    .accessibilityIdentifier("filters.clear")
+                if primaryState != .empty(.noFilterMatches) {
+                    Button("Clear filters") { browser.clearFilters() }
+                        .accessibilityIdentifier("filters.clear")
+                }
             }
         }
         if showsArrivalHint, let message = store.suggestion {
@@ -454,6 +460,7 @@ struct BrowserView: View {
                 Label("No matches", systemImage: "magnifyingglass")
             } actions: {
                 Button("Clear filters") { browser.clearFilters() }
+                    .accessibilityIdentifier("filters.clear")
             }
         case .noSearchMatches:
             ContentUnavailableView {

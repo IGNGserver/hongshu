@@ -10,8 +10,10 @@ final class CodeCopyController {
     private(set) var successTrigger = 0
     private(set) var failureTrigger = 0
     @ObservationIgnored private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRequestID: UUID?
 
     func reset() {
+        activeRequestID = nil
         activeTask?.cancel()
         activeTask = nil
         copying = false
@@ -20,31 +22,53 @@ final class CodeCopyController {
     }
 
     func perform(item: Message, textOnly: Bool = false, store: ReaderStore, sceneID: UUID) {
-        guard !copying else { return }
+        perform {
+            try await store.copy(item, sceneID: sceneID, textOnly: textOnly)
+        }
+    }
+
+    @discardableResult
+    func perform(
+        operation: @escaping @MainActor () async throws -> Void,
+        announce: @escaping @MainActor (String) -> Void = { message in
+            UIAccessibility.post(notification: .announcement, argument: message)
+        },
+        holdDuration: Duration = .seconds(2)
+    ) -> Task<Void, Never>? {
+        guard !copying else { return nil }
         activeTask?.cancel()
+        let token = UUID()
+        activeRequestID = token
         failure = nil
+        copied = false
         copying = true
         activeTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.activeRequestID == token else { return }
             do {
-                try await store.copy(item, sceneID: sceneID, textOnly: textOnly)
+                try await operation()
+                guard !Task.isCancelled, self.activeRequestID == token else { return }
                 self.copying = false
                 self.copied = true
                 self.successTrigger += 1
-                UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
-                try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled {
-                    self.copied = false
-                }
+                announce(String(localized: "Copied"))
+                try? await Task.sleep(for: holdDuration)
+                guard !Task.isCancelled, self.activeRequestID == token else { return }
+                self.copied = false
+                self.activeRequestID = nil
+                self.activeTask = nil
             } catch {
+                guard !Task.isCancelled, self.activeRequestID == token else { return }
                 self.copying = false
                 self.copied = false
-                if !Task.isCancelled {
+                self.activeRequestID = nil
+                self.activeTask = nil
+                if !(error is CancellationError) {
                     self.failure = error.localizedDescription
                     self.failureTrigger += 1
                 }
             }
         }
+        return activeTask
     }
 }
 
@@ -108,7 +132,6 @@ struct ResultRow: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.layoutDirection) private var layoutDirection
     @ScaledMetric(relativeTo: .headline) private var avatarScale: CGFloat = 39
     let item: Message
     let asMessage: Bool
@@ -130,13 +153,6 @@ struct ResultRow: View {
         store.shortRowSource(for: item, activeFilter: activeQuery)
     }
 
-    private var textLeading: CGFloat {
-        ConversationRow.textLeadingOffset(
-            avatarScaledSize: avatarScale,
-            large: typeSize.isAccessibilitySize
-        )
-    }
-
     private var spokenLabel: String {
         var parts = [String]()
         if unread > 0 {
@@ -153,6 +169,10 @@ struct ResultRow: View {
     }
 
     var body: some View {
+        let textLeading = ConversationRow.textLeadingOffset(
+            avatarScaledSize: avatarScale,
+            large: typeSize.isAccessibilitySize
+        )
         VStack(alignment: .leading, spacing: 4) {
             Button(action: open) {
                 ConversationRow(
@@ -178,9 +198,7 @@ struct ResultRow: View {
         }
         .padding(.vertical, 10)
         .alignmentGuide(.listRowSeparatorLeading) { dimensions in
-            layoutDirection == .rightToLeft
-                ? dimensions[.trailing] - textLeading
-                : dimensions[.leading] + textLeading
+            dimensions[.leading] + textLeading
         }
     }
 }

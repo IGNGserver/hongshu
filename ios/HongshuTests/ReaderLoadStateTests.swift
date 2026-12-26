@@ -428,4 +428,58 @@ final class ReaderLoadStateTests: XCTestCase {
             .restoring(showIndicator: false)
         )
     }
+
+    @MainActor
+    func testOffPageFocusRolloverOnRefreshUsesUpdatingStaleInsteadOfBlankInitialLoading() async {
+        let clock = ManualReaderClock()
+        let source = SuspendingPageSource()
+        let thread = ThreadState(sender: "DEMO", focusID: 42)
+
+        // Initial load finds focusID = 42 on page 1, so the full thread renders as .messages.
+        let initial = Task {
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: source, clock: clock)
+        }
+        await clock.settle()
+        await source.resolveNextPage(.success(loadPage([loadItem(43), loadItem(42)])))
+        await initial.value
+        XCTAssertNil(thread.focusedMessage)
+        XCTAssertEqual(thread.anchor, 42)
+        XCTAssertEqual(
+            ThreadPrimaryState.resolve(thread: thread, locked: false),
+            .messages(refreshing: false, loadingEarlier: false, bannerError: nil, earlierError: nil)
+        )
+
+        // Refresh brings a newer page 1 where message 42 rolled off-page and requires an async lookup.
+        let refreshClock = ManualReaderClock()
+        let refresh = Task {
+            await thread.runQuery(revision: 2, retry: 0, active: true, from: source, clock: refreshClock)
+        }
+        await refreshClock.settle()
+        await source.resolveNextPage(.success(loadPage([loadItem(200), loadItem(199)])))
+        XCTAssertTrue(thread.resolvingFocus)
+        XCTAssertFalse(thread.initialFocusLoad)
+
+        // Already-loaded content must stay mounted via .updatingStale instead of collapsing to .initialLoading.
+        XCTAssertEqual(
+            ThreadPrimaryState.resolve(thread: thread, locked: false),
+            .updatingStale(showIndicator: false)
+        )
+        await refreshClock.advance(to: 149)
+        XCTAssertEqual(
+            ThreadPrimaryState.resolve(thread: thread, locked: false),
+            .updatingStale(showIndicator: false)
+        )
+        await refreshClock.advance(to: 150)
+        XCTAssertEqual(
+            ThreadPrimaryState.resolve(thread: thread, locked: false),
+            .updatingStale(showIndicator: true)
+        )
+
+        await source.resolveNextLookup(loadItem(42))
+        await refresh.value
+        XCTAssertFalse(thread.resolvingFocus)
+        XCTAssertFalse(thread.indicatorVisible)
+        XCTAssertEqual(thread.anchor, 42)
+        XCTAssertEqual(ThreadPrimaryState.resolve(thread: thread, locked: false), .focusedHit(loadItem(42)))
+    }
 }

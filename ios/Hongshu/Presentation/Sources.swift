@@ -22,9 +22,23 @@ enum SourceFormatting {
         return String(digits.suffix(4))
     }
 
-    private static func clamp(_ text: String) -> String {
-        guard text.count > maxPrefixGraphemes else { return text }
-        return String(text.prefix(maxPrefixGraphemes - 1)) + "…"
+    private static func clamp(_ text: String, limit: Int = maxPrefixGraphemes) -> String {
+        guard text.count > limit else { return text }
+        // Keep numbered endings visible, including when the device budget is small.
+        let end = min(3, (limit - 1) / 2)
+        let head = String(text.prefix(limit - end - 1)).trimmingCharacters(in: .whitespaces)
+        let tail = String(text.suffix(end)).trimmingCharacters(in: .whitespaces)
+        return "\(head)…\(tail)"
+    }
+
+    private static func joined(_ leading: String, _ label: String, tail: String? = nil) -> String {
+        let separator = " · "
+        let ending = tail.map { separator + $0 } ?? ""
+        let budget = maxPrefixGraphemes - separator.count - ending.count
+        // Reserve the tail first, then let the label use all but five device
+        // characters. Short devices leave the rest of their space for the label.
+        let line = clamp(label, limit: budget - min(5, leading.count))
+        return clamp(leading, limit: budget - line.count) + separator + line + ending
     }
 
     static func shortLine(
@@ -41,9 +55,9 @@ enum SourceFormatting {
         guard !receiver.isEmpty else {
             let unknown = String(localized: "Unknown line")
             if activeFilter.device.isEmpty, phones.count > 1 {
-                return clamp("\(devName) · \(unknown)")
+                return joined(devName, unknown)
             }
-            return unknown
+            return clamp(unknown)
         }
 
         guard let sim = lines.first(where: { $0.deviceID == deviceID && $0.phone == receiver }) else {
@@ -64,7 +78,7 @@ enum SourceFormatting {
                     && (tailDigits($0.phone) ?? $0.phone) == base
             }
             if collisions.count > 1, activeFilter.device.isEmpty {
-                return clamp("\(devName) · \(base)")
+                return joined(devName, base)
             }
             return clamp(base)
         }
@@ -79,18 +93,17 @@ enum SourceFormatting {
 
         let sameDeviceCollision = matchingLabel.contains { $0.deviceID == deviceID && $0.phone != receiver }
         let crossDeviceCollision = matchingLabel.contains { $0.deviceID != deviceID }
-        var parts: [String] = []
-        if crossDeviceCollision, activeFilter.device.isEmpty {
-            parts.append(devName)
-        }
-        parts.append(trimmed)
+        let includeDevice = crossDeviceCollision && activeFilter.device.isEmpty
+        let pair = includeDevice ? joined(devName, trimmed) : clamp(trimmed)
         let sameDeviceNameCollision = crossDeviceCollision && matchingLabel.contains {
-            $0.deviceID != deviceID && deviceName($0.deviceID, in: devices) == devName
+            guard $0.deviceID != deviceID else { return false }
+            let otherName = deviceName($0.deviceID, in: devices)
+            return otherName == devName || (includeDevice && joined(otherName, trimmed) == pair)
         }
         if sameDeviceCollision || sameDeviceNameCollision, let tail = tailDigits(receiver) {
-            parts.append(tail)
+            return includeDevice ? joined(devName, trimmed, tail: tail) : joined(trimmed, tail)
         }
-        return clamp(parts.joined(separator: " · "))
+        return pair
     }
 
     static func rowPrefix(
@@ -211,18 +224,12 @@ extension ReaderStore {
     }
 }
 
-struct SourceList: View {
+private struct SourceDirectoryContent<Content: View>: View {
     @Environment(ReaderStore.self) private var store
-    @Environment(ReaderScene.self) private var scene
-    let compact: Bool
     @State private var showLoading = false
-
-    init(compact: Bool = true) {
-        self.compact = compact
-    }
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        @Bindable var scene = scene
         let directoryState = SourceDirectoryState.resolve(
             hasMetadata: store.hasMetadata,
             deviceCount: store.sourceDevices.count,
@@ -231,6 +238,42 @@ struct SourceList: View {
             failure: store.failure,
             delayElapsed: showLoading
         )
+        switch directoryState {
+        case let .loading(showIndicator):
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Loading sources…")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minHeight: 44)
+            .opacity(showIndicator ? 1 : 0)
+            .accessibilityHidden(!showIndicator)
+            .task {
+                showLoading = false
+                try? await Task.sleep(for: .milliseconds(ReaderLoadTiming.indicatorDelayMilliseconds))
+                if !Task.isCancelled { showLoading = true }
+            }
+            .onDisappear { showLoading = false }
+        case let .failure(message):
+            VStack(alignment: .leading, spacing: 8) {
+                DesignStatusBanner(message: message, tone: .error)
+                Button("Try again") {
+                    Task { await store.refresh() }
+                }
+            }
+            .padding(.vertical, 4)
+        case .empty, .loaded:
+            content()
+        }
+    }
+}
+
+struct SourceList: View {
+    @Environment(ReaderStore.self) private var store
+    @Environment(ReaderScene.self) private var scene
+
+    var body: some View {
+        @Bindable var scene = scene
         List(selection: $scene.selectedSource) {
             if let viewer = store.me?.device {
                 Section("Reading on") {
@@ -242,30 +285,13 @@ struct SourceList: View {
             }
 
             Section("Android phones") {
-                switch directoryState {
-                case let .loading(showIndicator):
-                    if showIndicator {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("Loading sources…")
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: 44)
+                SourceDirectoryContent {
+                    if store.sourceDevices.isEmpty {
+                        ContentUnavailableView(
+                            "No source phones", systemImage: "antenna.radiowaves.left.and.right.slash",
+                            description: Text("Connect an Android phone to this Hub to collect messages.")
+                        )
                     }
-                case let .failure(message):
-                    VStack(alignment: .leading, spacing: 8) {
-                        DesignStatusBanner(message: message, tone: .error)
-                        Button("Try again") {
-                            Task { await store.refresh() }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                case .empty:
-                    ContentUnavailableView(
-                        "No source phones", systemImage: "antenna.radiowaves.left.and.right.slash",
-                        description: Text("Connect an Android phone to this Hub to collect messages.")
-                    )
-                case .loaded:
                     ForEach(store.sourceDevices) { device in
                         Button {
                             scene.selectedSource = device.id
@@ -295,18 +321,7 @@ struct SourceList: View {
         .navigationTitle("Sources")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                SettingsButton(registerShortcut: compact)
-            }
-        }
-        .task(id: store.hasMetadata) {
-            guard !store.hasMetadata else {
-                showLoading = false
-                return
-            }
-            showLoading = false
-            try? await Task.sleep(for: .milliseconds(ReaderLoadTiming.indicatorDelayMilliseconds))
-            if !Task.isCancelled, !store.hasMetadata {
-                showLoading = true
+                SettingsButton(registerShortcut: true)
             }
         }
         .refreshable { await store.refresh() }
@@ -329,30 +344,26 @@ struct SourceDetail: View {
                 Text("The line shown on a message is the line recorded when the phone collected it.")
             }
             Section("Registered lines") {
-                let lines = store.lines(on: deviceID)
-                if !store.hasMetadata {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("Loading sources…")
+                SourceDirectoryContent {
+                    let lines = store.lines(on: deviceID)
+                    if lines.isEmpty {
+                        Text("No lines are currently registered.")
                             .foregroundStyle(.secondary)
                     }
-                } else if lines.isEmpty {
-                    Text("No lines are currently registered.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(lines, id: \.phone) { line in
-                    Button {
-                        scene.showSource(deviceID, line: line.phone)
-                    } label: {
-                        Label {
-                            Text(verbatim: store.lineName(line.phone, on: deviceID))
-                                .frame(minHeight: 44, alignment: .leading)
-                        } icon: {
-                            Image(systemName: "simcard")
+                    ForEach(lines, id: \.phone) { line in
+                        Button {
+                            scene.showSource(deviceID, line: line.phone)
+                        } label: {
+                            Label {
+                                Text(verbatim: store.lineName(line.phone, on: deviceID))
+                                    .frame(minHeight: 44, alignment: .leading)
+                            } icon: {
+                                Image(systemName: "simcard")
+                            }
                         }
+                        .accessibilityHint("Show messages on this line")
+                        .accessibilityIdentifier("source.line")
                     }
-                    .accessibilityHint("Show messages on this line")
-                    .accessibilityIdentifier("source.line")
                 }
             }
         }

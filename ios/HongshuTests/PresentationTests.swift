@@ -575,4 +575,55 @@ final class PresentationTests: XCTestCase {
             )
         )
     }
+
+    @MainActor
+    func testCodeCopyControllerCancellationAndReuseFencesEffects() async {
+        let controller = CodeCopyController()
+        var announcements: [String] = []
+        var task: Task<Void, Never>?
+        // Resume only once the operation is suspended inside the copy request.
+        @MainActor
+        func startCopy() async -> CheckedContinuation<Void, Error> {
+            await withCheckedContinuation { ready in
+                task = controller.perform(
+                    operation: {
+                        try await withCheckedThrowingContinuation { ready.resume(returning: $0) }
+                    },
+                    announce: {
+                        XCTAssertTrue(controller.copied)
+                        announcements.append($0)
+                    },
+                    holdDuration: .zero
+                )
+            }
+        }
+
+        let first = await startCopy()
+        XCTAssertTrue(controller.copying)
+        controller.reset()
+        first.resume()
+        await task?.value
+        XCTAssertFalse(controller.copying)
+        XCTAssertFalse(controller.copied)
+        XCTAssertEqual(controller.successTrigger, 0)
+        XCTAssertEqual(controller.failureTrigger, 0)
+        XCTAssertTrue(announcements.isEmpty)
+
+        let stale = await startCopy()
+        let staleTask = task
+        controller.reset()
+        let fresh = await startCopy()
+        stale.resume(throwing: HubError.offline)
+        await staleTask?.value
+        XCTAssertTrue(controller.copying, "Stale error must not clear the active replacement request")
+        XCTAssertNil(controller.failure)
+        XCTAssertEqual(controller.failureTrigger, 0)
+
+        fresh.resume()
+        await task?.value
+        XCTAssertFalse(controller.copying)
+        XCTAssertFalse(controller.copied)
+        XCTAssertEqual(controller.successTrigger, 1)
+        XCTAssertEqual(announcements, [String(localized: "Copied")])
+    }
 }

@@ -160,6 +160,7 @@ final class ThreadState {
     private(set) var insertedAtBottom: Int64?
     private(set) var pendingScope: SearchScope?
     private(set) var resolvingFocus = false
+    private(set) var initialFocusLoad = false
     private(set) var indicatorVisible = false
     @ObservationIgnored private var indicatorTask: Task<Void, Never>?
     @ObservationIgnored private var reloadGeneration = UUID()
@@ -204,6 +205,7 @@ final class ThreadState {
         focusedMessage = nil
         lookupFailed = false
         resolvingFocus = false
+        initialFocusLoad = false
         anchor = rows.items.first?.id
     }
 
@@ -217,6 +219,7 @@ final class ThreadState {
         indicatorVisible = false
         pendingScope = nil
         resolvingFocus = false
+        initialFocusLoad = false
         rows.cancel(for: scope.effective)
     }
 
@@ -308,13 +311,15 @@ final class ThreadState {
         let expected = scope.effective
         let firstLoad = rows.displayed != expected
         let needsFocusCheck = focusID != nil
-        if firstLoad || needsFocusCheck {
-            if firstLoad { startIndicatorTimerIfNeeded(for: expected, clock: clock) }
-            if needsFocusCheck && firstLoad { resolvingFocus = true }
+        initialFocusLoad = firstLoad && needsFocusCheck
+        if firstLoad {
+            startIndicatorTimerIfNeeded(for: expected, clock: clock)
+            if needsFocusCheck { resolvingFocus = true }
         }
         defer {
             if reloadGeneration == token {
                 resolvingFocus = false
+                initialFocusLoad = false
                 if rows.displayed == expected || rows.errorScope == expected {
                     clearIndicator()
                 }
@@ -340,11 +345,9 @@ final class ThreadState {
                 expected.permitsFocus($0, id: focusID, aiEnabled: store.showsAIResults) ? $0 : nil
             }
             lookupFailed = focusedMessage == nil
-            resolvingFocus = false
         } else {
             focusedMessage = nil
             lookupFailed = false
-            resolvingFocus = false
         }
         let latest = rows.items.first
         let arrived: Bool
@@ -360,9 +363,9 @@ final class ThreadState {
         } else if firstLoad, focusedMessage != nil {
             // Do not scroll to the latest tail while presenting an off-page hit.
             newMessages = false
-        } else if firstLoad || last == nil || anchor == last?.id {
+        } else if focusedMessage == nil, firstLoad || last == nil || anchor == last?.id {
             jumpToLatest()
-            if arrived && focusedMessage == nil { insertedAtBottom = latest?.id }
+            if arrived { insertedAtBottom = latest?.id }
         } else if arrived {
             newMessages = true
         }

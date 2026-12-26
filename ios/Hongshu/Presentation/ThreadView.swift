@@ -77,22 +77,9 @@ struct ThreadView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .empty:
                 ContentUnavailableView("No messages in this conversation", systemImage: "bubble.left")
-            case let .updatingStale(showIndicator):
-                reader(
-                    interactive: false,
-                    showUpdating: showIndicator,
-                    loadingEarlier: false,
-                    bannerError: nil,
-                    earlierError: nil
-                )
-            case let .messages(_, loadingEarlier, bannerError, earlierError):
-                reader(
-                    interactive: true,
-                    showUpdating: false,
-                    loadingEarlier: loadingEarlier,
-                    bannerError: bannerError,
-                    earlierError: earlierError
-                )
+            case .updatingStale, .messages:
+                // Keep the same ScrollView identity while resolving an off-page hit.
+                reader(state)
             }
         }
         .navigationTitle(peer.title)
@@ -222,13 +209,22 @@ struct ThreadView: View {
         .readerBarBackground(reduceTransparency: reduceTransparency)
     }
 
-    private func reader(
-        interactive: Bool,
-        showUpdating: Bool,
-        loadingEarlier: Bool,
-        bannerError: String?,
-        earlierError: String?
-    ) -> some View {
+    private func reader(_ state: ThreadPrimaryState) -> some View {
+        let interactive: Bool
+        let showUpdating: Bool
+        var loadingEarlier = false
+        var bannerError: String?
+        var earlierError: String?
+        if case let .messages(_, loading, error, earlier) = state {
+            interactive = true
+            showUpdating = false
+            loadingEarlier = loading
+            bannerError = error
+            earlierError = earlier
+        } else {
+            interactive = false
+            showUpdating = state == .updatingStale(showIndicator: true)
+        }
         let chronological = Array(rows.items.reversed())
         return ScrollView {
             if let bannerError {
