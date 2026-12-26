@@ -190,7 +190,8 @@ final class ThreadState {
     var fullThread: Bool { scope.query == MessageQuery(sender: sender) }
 
     func showFullThread() {
-        let target = focusedMessage?.id ?? anchor ?? focusID
+        let fallbackFocus = lookupFailed && anchor == rows.items.first?.id ? focusID : nil
+        let target = focusedMessage?.id ?? fallbackFocus ?? anchor ?? focusID
         cancelLoading()
         rows.clear()
         filter = MessageQuery()
@@ -271,22 +272,22 @@ final class ThreadState {
         from store: any ReaderPageSource,
         clock: any ReaderClock = ContinuousReaderClock()
     ) async {
-        let pullStart = loader.attemptID
+        let attemptBeforeWait = loader.attemptID
         let before = currentRevision()
         await refreshHub()
         guard !Task.isCancelled else { return }
         let after = currentRevision()
         let key = QueryExecutionKey(scope: scope.effective, revision: after, retry: retry)
-        await executeReload(key: key, force: after == before, pullStart: pullStart,
+        await executeReload(key: key, force: after == before, since: attemptBeforeWait,
                           from: store, clock: clock)
     }
 
-    private func executeReload(key: QueryExecutionKey, force: Bool, pullStart: UUID? = nil,
+    private func executeReload(key: QueryExecutionKey, force: Bool, since attemptBeforeWait: UUID? = nil,
                                from store: any ReaderPageSource, clock: any ReaderClock) async {
         if !force, loader.completedKey == key, rows.displayed == key.scope, rows.error == nil, !resolvingFocus {
             return
         }
-        await loader.run(key, pullStart: pullStart) {
+        await loader.run(key, since: attemptBeforeWait) {
             await self.reload(from: store, clock: clock)
         }
     }
@@ -492,6 +493,7 @@ final class BrowserState {
             clearIndicator()
             return
         }
+        let attemptBeforeWait = loader.attemptID
         if rows.displayed != target {
             startIndicatorTimerIfNeeded(for: target, clock: clock)
         }
@@ -503,7 +505,8 @@ final class BrowserState {
             }
         }
         guard !Task.isCancelled, requested == scope else { return }
-        await executeLoad(key: key, rawScope: requested, force: false, from: store, clock: clock)
+        await executeLoad(key: key, rawScope: requested, force: false, since: attemptBeforeWait,
+                          from: store, clock: clock)
     }
 
     func pullToRefresh(
@@ -513,24 +516,25 @@ final class BrowserState {
         from store: any ReaderPageSource,
         clock: any ReaderClock = ContinuousReaderClock()
     ) async {
-        let pullStart = loader.attemptID
+        let attemptBeforeWait = loader.attemptID
         let before = currentRevision()
         await refreshHub()
         guard !Task.isCancelled else { return }
         let after = currentRevision()
         let current = scope
         let key = QueryExecutionKey(scope: current.effective, revision: after, retry: retry)
-        await executeLoad(key: key, rawScope: current, force: after == before, pullStart: pullStart,
+        await executeLoad(key: key, rawScope: current, force: after == before, since: attemptBeforeWait,
                           from: store, clock: clock)
     }
 
-    private func executeLoad(key: QueryExecutionKey, rawScope: SearchScope, force: Bool, pullStart: UUID? = nil,
+    private func executeLoad(key: QueryExecutionKey, rawScope: SearchScope, force: Bool,
+                             since attemptBeforeWait: UUID? = nil,
                              from store: any ReaderPageSource, clock: any ReaderClock) async {
         if !force, loader.completedKey == key, rows.displayed == key.scope, rows.error == nil {
             clearIndicator()
             return
         }
-        await loader.run(key, pullStart: pullStart) {
+        await loader.run(key, since: attemptBeforeWait) {
             if self.rows.displayed != key.scope {
                 self.startIndicatorTimerIfNeeded(for: key.scope, clock: clock)
             }

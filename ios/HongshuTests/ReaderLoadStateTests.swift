@@ -622,4 +622,98 @@ final class ReaderLoadStateTests: XCTestCase {
         XCTAssertFalse(thread.newMessages)
         XCTAssertFalse(thread.canJump)
     }
+
+    @MainActor
+    func testDebouncedSearchObserverDoesNotRetryFailedPull() async {
+        let clock = ManualReaderClock()
+        let source = SuspendingPageSource()
+        let browser = BrowserState(.conversations)
+        var revision = 1
+
+        // 1. Display the inbox at revision 1.
+        let initial = Task {
+            await browser.runQuery(revision: revision, retry: 0, active: true, from: source, clock: clock)
+        }
+        await clock.settle()
+        await source.resolveNextPage(.success(loadPage([loadItem(101)])))
+        await initial.value
+        XCTAssertEqual(browser.rows.items.map(\.id), [101])
+        XCTAssertEqual(source.calls.count, 1)
+
+        // 2. Fail a search for "demo" so the previous inbox remains visible.
+        browser.scope.query.q = "demo"
+        let failedSearch = Task {
+            await browser.runQuery(revision: revision, retry: 0, active: true, from: source, clock: clock)
+        }
+        await clock.advance(to: 300)
+        await source.resolveNextPage(.failure(.offline))
+        await failedSearch.value
+        XCTAssertEqual(browser.rows.items.map(\.id), [101])
+        XCTAssertEqual(browser.rows.displayed?.query.q, "")
+        XCTAssertEqual(browser.scope.query.q, "demo")
+        XCTAssertEqual(source.calls.count, 2)
+
+        // 3. Pull once: during Hub refresh, advance revision 1 -> 2 and start the debounced observer.
+        // Return from Hub refresh before debounce expires and fail the pull's page request.
+        var observerTask: Task<Void, Never>?
+        let pullTask = Task {
+            await browser.pullToRefresh(
+                refreshHub: {
+                    revision = 2
+                    observerTask = Task {
+                        await browser.runQuery(revision: revision, retry: 0, active: true, from: source, clock: clock)
+                    }
+                    await clock.settle()
+                },
+                currentRevision: { revision },
+                retry: 0,
+                from: source,
+                clock: clock
+            )
+        }
+        for _ in 0..<32 where source.pendingPageCount == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(source.calls.count, 3)
+        XCTAssertEqual(source.pendingPageCount, 1)
+        await source.resolveNextPage(.failure(.invalidResponse))
+        await pullTask.value
+        XCTAssertEqual(source.calls.count, 3)
+        XCTAssertEqual(browser.rows.error, HubError.invalidResponse.localizedDescription)
+
+        // 4. Advance clock past debounce: observer must consume the completed pull attempt, not issue a 2nd call.
+        await clock.advance(to: 600)
+        await observerTask?.value
+        XCTAssertEqual(source.calls.count, 3)
+        XCTAssertEqual(source.pendingPageCount, 0)
+        XCTAssertEqual(browser.rows.error, HubError.invalidResponse.localizedDescription)
+        XCTAssertEqual(browser.rows.items.map(\.id), [101])
+
+        // 5. Later same-revision pull is still allowed.
+        let secondPull = Task {
+            await browser.pullToRefresh(
+                refreshHub: {},
+                currentRevision: { revision },
+                retry: 0,
+                from: source,
+                clock: clock
+            )
+        }
+        await clock.settle()
+        XCTAssertEqual(source.calls.count, 4)
+        await source.resolveNextPage(.failure(.offline))
+        await secondPull.value
+        XCTAssertEqual(browser.rows.error, HubError.offline.localizedDescription)
+
+        // 6. Explicit retry (retry = 1) still executes and recovers.
+        let retryTask = Task {
+            await browser.runQuery(revision: revision, retry: 1, active: true, from: source, clock: clock)
+        }
+        await clock.advance(to: 900)
+        XCTAssertEqual(source.calls.count, 5)
+        await source.resolveNextPage(.success(loadPage([loadItem(202)])))
+        await retryTask.value
+        XCTAssertNil(browser.rows.error)
+        XCTAssertEqual(browser.rows.items.map(\.id), [202])
+    }
 }

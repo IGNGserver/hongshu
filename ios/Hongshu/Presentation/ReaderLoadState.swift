@@ -213,7 +213,7 @@ final class QueryLoader {
         attemptID = UUID()
     }
 
-    func run(_ key: QueryExecutionKey, pullStart: UUID? = nil,
+    func run(_ key: QueryExecutionKey, since attemptBeforeWait: UUID? = nil,
              load: @escaping @MainActor () async -> Bool,
              onFinish: @escaping @MainActor () -> Void = {}) async {
         if self.key == key {
@@ -221,9 +221,9 @@ final class QueryLoader {
                 await task.value
                 return
             }
-            // A revision observer may have already finished (even failed)
-            // during Hub reconciliation. A later pull has a fresh snapshot.
-            if let pullStart, pullStart != attemptID { return }
+            // Another caller (observer or pull) may have already finished (even
+            // failed) while this caller suspended on Hub refresh or debounce.
+            if let attemptBeforeWait, attemptBeforeWait != attemptID { return }
         }
         cancel()
         self.key = key

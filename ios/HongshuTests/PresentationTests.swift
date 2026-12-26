@@ -336,6 +336,109 @@ final class PresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testFullThreadResolvesUnavailableSelectionUnlessUserMovedOrChoseRecent() async {
+        let homeCodes = MessageQuery(sim: "Home", device: "phone-a", group: "otp")
+        let home102 = sample(102, line: "Home", code: "123456")
+        let home100 = sample(100, line: "Home", code: "654321")
+        let work103 = sample(103, line: "Work")
+        let plain101 = sample(101, line: "Home")
+
+        // 1. 101 only available in the full thread: pending focus resolves to 101, not fallback 102.
+        do {
+            let store = PageFixture()
+            store.lookupResult = plain101
+            store.results = [
+                .success(page([home102, home100])),
+                .success(page([work103, home102, plain101, home100]))
+            ]
+            let thread = ThreadState(sender: "DEMO", filter: homeCodes, focusID: 101)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertTrue(thread.lookupFailed)
+            XCTAssertEqual(thread.focusID, 101)
+            XCTAssertEqual(thread.anchor, 102)
+            XCTAssertNil(thread.readBoundary)
+
+            thread.showFullThread()
+            XCTAssertEqual(thread.focusID, 101)
+            XCTAssertNil(thread.anchor)
+            XCTAssertNil(thread.readBoundary)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertFalse(thread.lookupFailed)
+            XCTAssertEqual(thread.anchor, 101)
+            XCTAssertEqual(thread.readBoundary?.id, 101)
+        }
+
+        // 2. 101 unavailable in both scopes: retries 101 in full thread and keeps reads disabled.
+        do {
+            let store = PageFixture()
+            store.lookupResult = plain101
+            store.results = [
+                .success(page([home102, home100])),
+                .success(page([work103, home102, home100]))
+            ]
+            let thread = ThreadState(sender: "DEMO", filter: homeCodes, focusID: 101)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertTrue(thread.lookupFailed)
+            XCTAssertEqual(thread.anchor, 102)
+            XCTAssertNil(thread.readBoundary)
+
+            store.lookupResult = nil
+            thread.showFullThread()
+            XCTAssertEqual(thread.focusID, 101)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertEqual(store.inspected.map(\.0), [101, 101])
+            XCTAssertTrue(thread.lookupFailed)
+            XCTAssertEqual(thread.anchor, 103)
+            XCTAssertNil(thread.readBoundary)
+        }
+
+        // 3. Deliberate scroll control: moving off the fallback selects the scrolled row (100).
+        do {
+            let store = PageFixture()
+            store.lookupResult = plain101
+            store.results = [
+                .success(page([home102, home100])),
+                .success(page([work103, home102, plain101, home100]))
+            ]
+            let thread = ThreadState(sender: "DEMO", filter: homeCodes, focusID: 101)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertTrue(thread.lookupFailed)
+            thread.anchor = 100
+
+            thread.showFullThread()
+            XCTAssertEqual(thread.focusID, 100)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertFalse(thread.lookupFailed)
+            XCTAssertEqual(thread.anchor, 100)
+            XCTAssertEqual(thread.readBoundary?.id, 100)
+        }
+
+        // 4. Show recent messages control: explicitly abandoning 101 keeps fallback 102.
+        do {
+            let store = PageFixture()
+            store.lookupResult = plain101
+            store.results = [
+                .success(page([home102, home100])),
+                .success(page([work103, home102, plain101, home100]))
+            ]
+            let thread = ThreadState(sender: "DEMO", filter: homeCodes, focusID: 101)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertTrue(thread.lookupFailed)
+            thread.showRecent()
+            XCTAssertFalse(thread.lookupFailed)
+            XCTAssertNil(thread.focusID)
+            XCTAssertEqual(thread.anchor, 102)
+
+            thread.showFullThread()
+            XCTAssertEqual(thread.focusID, 102)
+            await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+            XCTAssertFalse(thread.lookupFailed)
+            XCTAssertEqual(thread.anchor, 102)
+            XCTAssertEqual(thread.readBoundary?.id, 102)
+        }
+    }
+
+    @MainActor
     func testOffPageErrorsRetainHitAndRetrySameRevisionUntilCommitted() async {
         let store = PageFixture()
         let hit = sample(1)

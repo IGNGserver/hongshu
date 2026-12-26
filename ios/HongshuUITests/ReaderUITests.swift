@@ -70,7 +70,11 @@ final class ReaderUITests: XCTestCase {
         XCTAssertFalse(probe.isEnabled)
         XCTAssertTrue(meetsMinimum(probe.frame.height))
         focusAndType(origin, text: "http://127.0.0.1:\(fixture.port)", in: app)
-        XCTAssertTrue(probe.isEnabled)
+        let enabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: probe
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
         if !probe.isHittable { app.swipeUp() }
         probe.tap()
         let feedback = app.descendants(matching: .any)["login.status"].firstMatch
