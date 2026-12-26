@@ -31,6 +31,7 @@ private final class PageFixture: ReaderPageSource {
     var calls: [(MessageQuery, String?)] = []
     var inspected: [(Int64, String)] = []
     var lookupResult: Message?
+    var lookupError: Error?
     var pending: CheckedContinuation<ReaderPage, Never>?
     private var waiting: CheckedContinuation<Void, Never>?
 
@@ -59,6 +60,7 @@ private final class PageFixture: ReaderPageSource {
 
     func lookup(id: Int64, sender: String) async throws -> Message? {
         inspected.append((id, sender))
+        if let lookupError { throw lookupError }
         return lookupResult
     }
 }
@@ -272,7 +274,7 @@ final class PresentationTests: XCTestCase {
         let resume = try XCTUnwrap(store.pending)
         await rows.load(newer, from: store)
         resume.resume(returning: page([sample(101)]))
-        await pending.value
+        _ = await pending.value
         XCTAssertEqual(rows.displayed, newer)
         XCTAssertEqual(rows.items.map(\.id), [140])
         XCTAssertNil(rows.error)
@@ -298,6 +300,124 @@ final class PresentationTests: XCTestCase {
         XCTAssertNil(thread.readBoundary)
         thread.anchor = nil
         XCTAssertNil(thread.readBoundary)
+    }
+
+    @MainActor
+    func testFullThreadKeepsVisibleOrIsolatedHomeHitAcrossNewerWorkMessages() async {
+        let home = MessageQuery(sim: "Home", device: "phone-a")
+        let work = [sample(103, line: "Work"), sample(102, line: "Work")]
+        for (initialID, isolated) in [(101, false), (100, false), (101, true)] {
+            let store = PageFixture()
+            let thread = ThreadState(sender: "DEMO", filter: home, focusID: Int64(initialID))
+            store.lookupResult = sample(101)
+            store.results = [
+                .success(page(isolated ? [] : [sample(101), sample(100)])),
+                .success(page(isolated ? work : work + [sample(101), sample(100)])),
+                .success(page(work + [sample(101)]))
+            ]
+            await thread.reload(from: store)
+            XCTAssertEqual(thread.focusedMessage?.id ?? thread.anchor, Int64(initialID))
+            if initialID == 100 { thread.anchor = 101 }
+            thread.showFullThread()
+            XCTAssertEqual(thread.focusID, 101)
+            XCTAssertNil(thread.anchor)
+            XCTAssertNil(thread.readBoundary)
+            await thread.reload(from: store)
+            XCTAssertEqual(store.calls.last?.0, MessageQuery(sender: "DEMO"))
+            if isolated {
+                XCTAssertEqual(thread.focusedMessage?.id, 101)
+                XCTAssertNil(thread.readBoundary)
+                XCTAssertEqual(store.inspected.map { $0.0 }, [101, 101])
+                await thread.reload(from: store)
+            }
+            XCTAssertEqual(thread.anchor, 101)
+            XCTAssertEqual(thread.readBoundary?.id, 101)
+        }
+    }
+
+    @MainActor
+    func testOffPageErrorsRetainHitAndRetrySameRevisionUntilCommitted() async {
+        let store = PageFixture()
+        let hit = sample(1)
+        let thread = ThreadState(sender: "DEMO", focusID: hit.id)
+        let original = (11...60).reversed().map { sample(Int64($0)) }
+        let next = [sample(61)] + original.dropLast()
+        store.lookupResult = hit
+        store.results = [
+            .success(page(original, next: "more")),
+            .success(page(next, next: "more")),
+            .failure(.offline),
+            .success(page(next, next: "more")),
+            .success(page(next, next: "more")),
+            .success(page(next, next: "more"))
+        ]
+        await thread.runQuery(revision: 1, retry: 0, active: true, from: store)
+        let failures: [(Error?, String?)] = [
+            (HubError.invalidResponse, HubError.invalidResponse.localizedDescription),
+            (nil, HubError.offline.localizedDescription), // Page failure, lookup never starts.
+            (CancellationError(), nil)
+        ]
+        for (lookupError, banner) in failures {
+            store.lookupError = lookupError
+            await thread.runQuery(revision: 2, retry: 0, active: true, from: store)
+            XCTAssertEqual(thread.rows.items, original)
+            XCTAssertNil(thread.anchor)
+            XCTAssertFalse(thread.lookupFailed)
+            XCTAssertNil(thread.readBoundary)
+            XCTAssertEqual(ThreadPrimaryState.resolve(thread: thread, locked: false),
+                           .focusedHit(hit, bannerError: banner))
+            XCTAssertEqual(ThreadPrimaryState.resolve(thread: thread, locked: true), .locked)
+        }
+        store.lookupError = nil
+        for _ in 0..<2 { await thread.runQuery(revision: 2, retry: 0, active: true, from: store) }
+        XCTAssertEqual(store.calls.count, 5)
+        XCTAssertEqual(thread.rows.items, next)
+        XCTAssertEqual(thread.focusedMessage, hit)
+        XCTAssertNil(thread.rows.error)
+        store.lookupResult = nil
+        await thread.runQuery(revision: 3, retry: 0, active: true, from: store)
+        XCTAssertTrue(thread.lookupFailed)
+        XCTAssertNil(thread.focusedMessage)
+        XCTAssertNil(thread.readBoundary)
+    }
+
+    @MainActor
+    func testFailedRevisionDuringPullIsConsumedOnceAndCanBeRetried() async {
+        let browser = BrowserState(.conversations)
+        let thread = ThreadState(sender: "DEMO")
+        for isThread in [false, true] {
+            let store = PageFixture()
+            store.results = [.failure(.offline), .failure(.offline), .success(page([sample(100)]))]
+            var revision = 1
+            func query(retry: Int) async {
+                if isThread {
+                    await thread.runQuery(revision: revision, retry: retry, active: true, from: store)
+                } else {
+                    await browser.runQuery(revision: revision, retry: retry, active: true, from: store)
+                }
+            }
+            func pull(_ refresh: () async -> Void) async {
+                if isThread {
+                    await thread.pullToRefresh(refreshHub: refresh, currentRevision: { revision }, retry: 0, from: store)
+                } else {
+                    await browser.pullToRefresh(refreshHub: refresh, currentRevision: { revision }, retry: 0, from: store)
+                }
+            }
+            let rows = isThread ? thread.rows : browser.rows
+            await pull {
+                revision = 2
+                await query(retry: 0)
+                XCTAssertNotNil(rows.error)
+            }
+            XCTAssertEqual(store.calls.count, 1)
+            XCTAssertNotNil(rows.error)
+            await pull {}
+            XCTAssertEqual(store.calls.count, 2)
+            await query(retry: 1)
+            XCTAssertEqual(store.calls.count, 3)
+            XCTAssertNil(rows.error)
+            XCTAssertEqual(rows.items.first?.id, 100)
+        }
     }
 
     @MainActor
@@ -545,6 +665,21 @@ final class PresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactMenuCountsExposeExactLocalizedMessageTotalsOnce() throws {
+        for language in ["en", "zh-Hans"] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: language, withExtension: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(url: url))
+            let title = String(localized: "Codes", bundle: bundle)
+            for count: Int64 in [0, 123_455, 123_456] {
+                let expected = language == "en"
+                    ? "\(title), messages: \(count.formatted())"
+                    : "\(title)，\(count.formatted()) 条短信"
+                XCTAssertEqual(BrowserState.menuAccessibilityLabel(title, count: count, bundle: bundle), expected)
+            }
+        }
+    }
+
+    @MainActor
     func testShortMenuLabelsBadgesAndSourceFormatting() {
         // Distinct SF Symbols and single-line menu labels without "Total messages" prose.
         let standard = MessageGroup.allowed(ai: false)
@@ -581,22 +716,17 @@ final class PresentationTests: XCTestCase {
             SIM(deviceID: "phone-a", phone: "+8613800138001", label: "CMCC Main", subscriptionID: 1),
             SIM(deviceID: "phone-a", phone: "+8613800138002", label: "Unicom Backup", subscriptionID: 2)
         ]
-        XCTAssertEqual(
-            SourceFormatting.rowPrefix(for: sample(1, line: "+8613800138001"), devices: devices, sims: sims),
-            "CMCC Main"
-        )
-        let historical = SourceFormatting.rowPrefix(for: sample(2, line: "+8613900009988"), devices: devices, sims: sims)
+        let registered = sample(1, line: "+8613800138001")
+        let former = sample(2, line: "+8613900009988")
+        let sources = SourceFormatting(devices: devices, sims: sims, allLoaded: [registered, former])
+        XCTAssertEqual(sources.rowPrefix(for: registered), "CMCC Main")
+        let historical = sources.rowPrefix(for: former)
         XCTAssertNotNil(historical)
         XCTAssertTrue(historical?.contains("9988") == true)
         XCTAssertFalse(historical?.contains("CMCC") == true)
-        XCTAssertNil(
-            SourceFormatting.rowPrefix(
-                for: sample(1, line: "+8613800138001"),
-                devices: devices,
-                sims: sims,
-                activeFilter: MessageQuery(sim: "+8613800138001", device: "phone-a")
-            )
-        )
+        let pinned = SourceFormatting(devices: devices, sims: sims, allLoaded: [registered],
+                                      activeFilter: MessageQuery(sim: "+8613800138001", device: "phone-a"))
+        XCTAssertNil(pinned.rowPrefix(for: registered))
     }
 
     @MainActor

@@ -93,6 +93,10 @@ extension BrowserState {
         return count.formatted()
     }
 
+    static func menuAccessibilityLabel(_ title: String, count: Int64, bundle: Bundle = .main) -> String {
+        String(localized: "\(title), messages: \(count.formatted())", bundle: bundle)
+    }
+
     func loadTotals(
         for request: CountRequest?,
         from store: ReaderStore,
@@ -184,7 +188,9 @@ struct MessageFilterMenu: View {
         let item = Label(group.menuTitle, systemImage: group.menuSymbol)
             .accessibilityIdentifier("filters.category.\(group.countKey)")
         if let count {
+            // The native menu forwards the picker label but drops accessibilityValue.
             item.badge(Text(verbatim: BrowserState.formatMenuCount(count)))
+                .accessibilityLabel(Text(verbatim: BrowserState.menuAccessibilityLabel(group.menuTitle, count: count)))
         } else {
             item
         }

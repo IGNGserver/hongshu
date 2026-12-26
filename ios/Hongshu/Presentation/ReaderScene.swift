@@ -164,9 +164,7 @@ final class ThreadState {
     private(set) var indicatorVisible = false
     @ObservationIgnored private var indicatorTask: Task<Void, Never>?
     @ObservationIgnored private var reloadGeneration = UUID()
-    @ObservationIgnored private var inFlightKey: QueryExecutionKey?
-    @ObservationIgnored private var inFlightTask: Task<Void, Never>?
-    @ObservationIgnored private var completedKey: QueryExecutionKey?
+    private let loader = QueryLoader()
 
     var canJump: Bool {
         guard focusedMessage == nil, !resolvingFocus, let latest = rows.items.first else { return false }
@@ -192,15 +190,15 @@ final class ThreadState {
     var fullThread: Bool { scope.query == MessageQuery(sender: sender) }
 
     func showFullThread() {
+        let target = focusedMessage?.id ?? anchor ?? focusID
         cancelLoading()
         rows.clear()
         filter = MessageQuery()
         anchor = nil
         focusedMessage = nil
         lookupFailed = false
-        focusID = nil
+        focusID = target
         newMessages = false
-        completedKey = nil
     }
 
     func showRecent() {
@@ -214,9 +212,7 @@ final class ThreadState {
 
     func cancelLoading() {
         reloadGeneration = UUID()
-        inFlightTask?.cancel()
-        inFlightTask = nil
-        inFlightKey = nil
+        loader.cancel()
         indicatorTask?.cancel()
         indicatorTask = nil
         indicatorVisible = false
@@ -231,7 +227,7 @@ final class ThreadState {
         guard !indicatorVisible, indicatorTask == nil else { return }
         let expected = target
         indicatorTask = Task { @MainActor [weak self] in
-            defer { self?.indicatorTask = nil }
+            defer { if !Task.isCancelled { self?.indicatorTask = nil } }
             do {
                 try await clock.sleep(milliseconds: ReaderLoadTiming.indicatorDelayMilliseconds)
             } catch {
@@ -264,7 +260,7 @@ final class ThreadState {
         }
         let target = scope.effective
         let key = QueryExecutionKey(scope: target, revision: revision, retry: retry)
-        if completedKey == key, rows.displayed == target, rows.error == nil, !resolvingFocus { return }
+        if loader.completedKey == key, rows.displayed == target, rows.error == nil, !resolvingFocus { return }
         await executeReload(key: key, force: false, from: store, clock: clock)
     }
 
@@ -275,40 +271,28 @@ final class ThreadState {
         from store: any ReaderPageSource,
         clock: any ReaderClock = ContinuousReaderClock()
     ) async {
+        let pullStart = loader.attemptID
         let before = currentRevision()
         await refreshHub()
         guard !Task.isCancelled else { return }
         let after = currentRevision()
         let key = QueryExecutionKey(scope: scope.effective, revision: after, retry: retry)
-        await executeReload(key: key, force: after == before, from: store, clock: clock)
+        await executeReload(key: key, force: after == before, pullStart: pullStart,
+                          from: store, clock: clock)
     }
 
-    private func executeReload(key: QueryExecutionKey, force: Bool, from store: any ReaderPageSource,
-                               clock: any ReaderClock) async {
-        if !force, completedKey == key, rows.displayed == key.scope, rows.error == nil, !resolvingFocus {
+    private func executeReload(key: QueryExecutionKey, force: Bool, pullStart: UUID? = nil,
+                               from store: any ReaderPageSource, clock: any ReaderClock) async {
+        if !force, loader.completedKey == key, rows.displayed == key.scope, rows.error == nil, !resolvingFocus {
             return
         }
-        if let existing = inFlightTask, inFlightKey == key {
-            await existing.value
-            return
-        }
-        inFlightTask?.cancel()
-        let task = Task { @MainActor in
+        await loader.run(key, pullStart: pullStart) {
             await self.reload(from: store, clock: clock)
         }
-        inFlightKey = key
-        inFlightTask = task
-        await task.value
-        if inFlightKey == key {
-            inFlightKey = nil
-            inFlightTask = nil
-            if rows.displayed == key.scope, rows.error == nil, !resolvingFocus {
-                completedKey = key
-            }
-        }
     }
 
-    func reload(from store: any ReaderPageSource, clock: any ReaderClock = ContinuousReaderClock()) async {
+    @discardableResult
+    func reload(from store: any ReaderPageSource, clock: any ReaderClock = ContinuousReaderClock()) async -> Bool {
         let token = UUID()
         reloadGeneration = token
         let expected = scope.effective
@@ -337,15 +321,18 @@ final class ThreadState {
         let needsNavigation = firstLoad || focusedMessage != nil || (lookupFailed && reading == nil)
         let pendingFocus = needsNavigation ? focusID : nil
         var hit: Message?
-        await rows.load(expected, from: store, preserving: reading) { candidate in
+        let committed = await rows.load(expected, from: store, preserving: {
+            // The user can scroll while the page is in flight.
+            anchor == last?.id ? nil : anchor
+        }) { candidate in
             guard let pendingFocus, focusID == pendingFocus,
                   !candidate.items.contains(where: { $0.id == pendingFocus }) else { return }
             resolvingFocus = true
             startIndicatorTimerIfNeeded(for: expected, clock: clock)
-            hit = try? await store.lookup(id: pendingFocus, sender: sender)
+            hit = try await store.lookup(id: pendingFocus, sender: sender)
         }
-        guard !Task.isCancelled, reloadGeneration == token, scope.effective == expected,
-              rows.displayed == expected, rows.error == nil else { return }
+        guard committed, !Task.isCancelled, reloadGeneration == token,
+              scope.effective == expected else { return false }
 
         insertedAtBottom = nil
         let latest = rows.items.first
@@ -358,13 +345,13 @@ final class ThreadState {
             if rows.items.contains(where: { $0.id == pendingFocus }) {
                 anchor = pendingFocus
                 newMessages = false
-                return
+                return true
             }
             if let hit, expected.permitsFocus(hit, id: pendingFocus, aiEnabled: store.showsAIResults) {
                 focusedMessage = hit
                 anchor = nil
                 newMessages = false
-                return
+                return true
             }
             lookupFailed = true
         }
@@ -386,6 +373,7 @@ final class ThreadState {
             }
             if arrived { newMessages = true }
         }
+        return true
     }
 }
 
@@ -397,9 +385,7 @@ final class BrowserState {
         didSet {
             guard oldValue != scope else { return }
             let target = scope.effective
-            inFlightTask?.cancel()
-            inFlightTask = nil
-            inFlightKey = nil
+            loader.cancel()
             rows.cancel(for: target)
             if rows.displayed == target {
                 clearIndicator()
@@ -424,9 +410,7 @@ final class BrowserState {
     private(set) var pendingScope: SearchScope?
     private(set) var indicatorVisible = false
     @ObservationIgnored private var indicatorTask: Task<Void, Never>?
-    @ObservationIgnored private var inFlightKey: QueryExecutionKey?
-    @ObservationIgnored private var inFlightTask: Task<Void, Never>?
-    @ObservationIgnored private var completedKey: QueryExecutionKey?
+    private let loader = QueryLoader()
 
     var pickingContact = false
     var invalidNumber = false
@@ -462,9 +446,7 @@ final class BrowserState {
     }
 
     func cancelLoading() {
-        inFlightTask?.cancel()
-        inFlightTask = nil
-        inFlightKey = nil
+        loader.cancel()
         indicatorTask?.cancel()
         indicatorTask = nil
         indicatorVisible = false
@@ -478,7 +460,7 @@ final class BrowserState {
         pendingScope = target
         guard !indicatorVisible, indicatorTask == nil else { return }
         indicatorTask = Task { @MainActor [weak self] in
-            defer { self?.indicatorTask = nil }
+            defer { if !Task.isCancelled { self?.indicatorTask = nil } }
             do {
                 try await clock.sleep(milliseconds: ReaderLoadTiming.indicatorDelayMilliseconds)
             } catch {
@@ -506,7 +488,7 @@ final class BrowserState {
         let requested = scope
         let target = requested.effective
         let key = QueryExecutionKey(scope: target, revision: revision, retry: retry)
-        if completedKey == key, rows.displayed == target, rows.error == nil {
+        if loader.completedKey == key, rows.displayed == target, rows.error == nil {
             clearIndicator()
             return
         }
@@ -531,46 +513,34 @@ final class BrowserState {
         from store: any ReaderPageSource,
         clock: any ReaderClock = ContinuousReaderClock()
     ) async {
+        let pullStart = loader.attemptID
         let before = currentRevision()
         await refreshHub()
         guard !Task.isCancelled else { return }
         let after = currentRevision()
         let current = scope
         let key = QueryExecutionKey(scope: current.effective, revision: after, retry: retry)
-        await executeLoad(key: key, rawScope: current, force: after == before, from: store, clock: clock)
+        await executeLoad(key: key, rawScope: current, force: after == before, pullStart: pullStart,
+                          from: store, clock: clock)
     }
 
-    private func executeLoad(key: QueryExecutionKey, rawScope: SearchScope, force: Bool,
+    private func executeLoad(key: QueryExecutionKey, rawScope: SearchScope, force: Bool, pullStart: UUID? = nil,
                              from store: any ReaderPageSource, clock: any ReaderClock) async {
-        if !force, completedKey == key, rows.displayed == key.scope, rows.error == nil {
+        if !force, loader.completedKey == key, rows.displayed == key.scope, rows.error == nil {
             clearIndicator()
             return
         }
-        if let existing = inFlightTask, inFlightKey == key {
-            await existing.value
-            return
-        }
-        inFlightTask?.cancel()
-        if rows.displayed != key.scope {
-            startIndicatorTimerIfNeeded(for: key.scope, clock: clock)
-        }
-        let task = Task { @MainActor in
-            await self.rows.load(rawScope, from: store)
-        }
-        inFlightKey = key
-        inFlightTask = task
-        await task.value
-        if inFlightKey == key {
-            inFlightKey = nil
-            inFlightTask = nil
-            if rows.displayed == key.scope || rows.errorScope == key.scope {
-                clearIndicator()
+        await loader.run(key, pullStart: pullStart) {
+            if self.rows.displayed != key.scope {
+                self.startIndicatorTimerIfNeeded(for: key.scope, clock: clock)
             }
-            if rows.displayed == key.scope, rows.error == nil {
-                completedKey = key
+            return await self.rows.load(rawScope, from: store)
+        } onFinish: {
+            if self.rows.displayed == key.scope || self.rows.errorScope == key.scope {
+                self.clearIndicator()
             }
-            if !Task.isCancelled, rawScope == scope, rows.groupUnavailable {
-                removeUnavailableCategory()
+            if rawScope == self.scope, self.rows.groupUnavailable {
+                self.removeUnavailableCategory()
             }
         }
     }
@@ -618,7 +588,6 @@ final class BrowserState {
         let initial = Self.initial(destination)
         if scope != initial {
             rows.clear()
-            completedKey = nil
         }
         scope = initial
         if rows.displayed == initial.effective {

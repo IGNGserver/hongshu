@@ -266,6 +266,9 @@ struct DesignExperienceControls: View {
 
 extension EnvironmentValues {
     @Entry var readerReduceMotion = false
+    #if DEBUG
+    @Entry var feedbackObserver: ((DesignFeedback) -> Void)?
+    #endif
 }
 
 private struct DesignEnvironmentModifier: ViewModifier {
@@ -295,6 +298,9 @@ private struct DesignEnvironmentModifier: ViewModifier {
 }
 
 private struct DesignHapticModifier<T: Equatable>: ViewModifier {
+    #if DEBUG
+    @Environment(\.feedbackObserver) private var observer
+    #endif
     let kind: DesignFeedback
     let trigger: T
     @AppStorage("design.haptics") private var hapticsRaw = DesignHaptics.standard.rawValue
@@ -315,7 +321,11 @@ private struct DesignHapticModifier<T: Equatable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sensoryFeedback(trigger: trigger) { _, _ in
-            mode == .off ? nil : feedback
+            guard mode != .off else { return nil }
+            #if DEBUG
+            observer?(kind)
+            #endif
+            return feedback
         }
     }
 }

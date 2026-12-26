@@ -1,15 +1,47 @@
 import SwiftUI
 
-enum SourceFormatting {
+// Build one set of names for the displayed scope, including routes absent from the SIM inventory.
+struct SourceFormatting {
     private static let maxPrefixGraphemes = 20
 
-    private static func uniqueLines(in sims: [SIM]) -> [SIM] {
-        var seen = Set<String>()
-        return sims.filter { !$0.phone.isEmpty && seen.insert("\($0.deviceID)|\($0.phone)").inserted }
+    private struct Line: Hashable {
+        let deviceID, phone: String
+
+        init(_ deviceID: String, _ phone: String) {
+            self.deviceID = deviceID
+            self.phone = phone
+        }
     }
 
-    private static func activePhones(in devices: [Device]) -> [Device] {
-        devices.filter { $0.kind == "android" && !$0.revoked }
+    private let names: [Line: String]
+    private let pinnedLine: Bool
+    private let onlyRegisteredLine: Line?
+    private let singleThreadSource: Bool
+
+    init(devices: [Device], sims: [SIM]?, allLoaded: [Message] = [], activeFilter: MessageQuery = MessageQuery()) {
+        var registered = [Line: String]()
+        for sim in sims ?? [] where !sim.phone.isEmpty {
+            let line = Line(sim.deviceID, sim.phone)
+            if registered[line] == nil { registered[line] = sim.label }
+        }
+        let phones = devices.filter { $0.kind == "android" && !$0.revoked }
+        onlyRegisteredLine = phones.count <= 1 && registered.count == 1 ? registered.keys.first : nil
+        pinnedLine = !activeFilter.device.isEmpty && !activeFilter.sim.isEmpty
+        singleThreadSource = allLoaded.first.map { first in
+            allLoaded.allSatisfy { MessageGrouping.sameSource(first, $0) }
+        } ?? false
+
+        var routes = Set(registered.keys)
+        for item in allLoaded { routes.insert(Line(item.deviceID, item.receiver)) }
+        // An unknown receiver still needs its device when several phones collect messages.
+        if phones.count > 1, routes.contains(where: { $0.phone.isEmpty }) {
+            for phone in phones { routes.insert(Line(phone.id, "")) }
+        }
+        let lines = routes.filter {
+            (activeFilter.device.isEmpty || $0.deviceID == activeFilter.device)
+                && (activeFilter.sim.isEmpty || $0.phone == activeFilter.sim)
+        }
+        names = Self.displayNames(for: Array(lines), devices: devices, registered: registered, hasMetadata: sims != nil)
     }
 
     private static func deviceName(_ id: String, in devices: [Device]) -> String {
@@ -41,44 +73,25 @@ enum SourceFormatting {
         return clamp(leading, limit: budget - line.count) + separator + line + ending
     }
 
-    static func shortLine(
-        deviceID: String,
-        receiver: String,
-        devices: [Device],
-        sims: [SIM],
-        activeFilter: MessageQuery = MessageQuery()
-    ) -> String {
-        let lines = uniqueLines(in: sims).filter {
-            (activeFilter.device.isEmpty || $0.deviceID == activeFilter.device)
-                && (activeFilter.sim.isEmpty || $0.phone == activeFilter.sim)
-        }
-        let phones = activePhones(in: devices)
-        let devName = deviceName(deviceID, in: devices)
+    static func neutralLine(_ receiver: String) -> String {
+        tailDigits(receiver) ?? String(localized: "Unknown line")
+    }
 
-        guard !receiver.isEmpty else {
-            let unknown = String(localized: "Unknown line")
-            if activeFilter.device.isEmpty, phones.count > 1 {
-                return joined(devName, unknown)
+    private static func displayNames(
+        for lines: [Line], devices: [Device], registered: [Line: String], hasMetadata: Bool
+    ) -> [Line: String] {
+        func label(_ line: Line) -> String {
+            if let raw = registered[line] {
+                let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return name.isEmpty ? neutralLine(line.phone) : name
             }
-            return clamp(unknown)
-        }
-
-        guard let index = lines.firstIndex(where: { $0.deviceID == deviceID && $0.phone == receiver }) else {
-            let past: String
-            if let tail = tailDigits(receiver) {
-                past = String(localized: "Past line \(tail)")
-            } else {
-                past = String(localized: "Past line")
-            }
-            return clamp(past)
+            guard hasMetadata, !line.phone.isEmpty else { return neutralLine(line.phone) }
+            if let tail = tailDigits(line.phone) { return String(localized: "Past line \(tail)") }
+            return String(localized: "Past line")
         }
 
         // Compare the actual display strings after each shortening step.
         // A raw label can also collide with another line's generated label.
-        func label(_ line: SIM) -> String {
-            let name = line.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            return name.isEmpty ? (tailDigits(line.phone) ?? line.phone) : name
-        }
         var names = lines.map { clamp(label($0)) }
         func collisions() -> [[Int]] {
             Dictionary(grouping: lines.indices) { names[$0].lowercased() }
@@ -94,7 +107,7 @@ enum SourceFormatting {
         }
         for i in collisions().joined() {
             let line = lines[i]
-            guard let tail = tailDigits(line.phone), label(line) != tail else { continue }
+            guard registered[line] != nil, let tail = tailDigits(line.phone), label(line) != tail else { continue }
             names[i] = withDevice.contains(i)
                 ? joined(deviceName(line.deviceID, in: devices), label(line), tail: tail)
                 : joined(label(line), tail)
@@ -115,71 +128,27 @@ enum SourceFormatting {
                 names[i] = clamp(base, limit: maxPrefixGraphemes - suffix.count) + suffix
             } while !used.insert(names[i].lowercased()).inserted
         }
-        return names[index]
+        return Dictionary(uniqueKeysWithValues: zip(lines, names))
     }
 
-    static func rowPrefix(
-        for item: Message,
-        devices: [Device],
-        sims: [SIM],
-        activeFilter: MessageQuery = MessageQuery()
-    ) -> String? {
-        if !activeFilter.device.isEmpty, !activeFilter.sim.isEmpty {
-            return nil
-        }
-        let lines = uniqueLines(in: sims)
-        let phones = activePhones(in: devices)
-        let knownCurrent = !item.receiver.isEmpty
-            && lines.contains { $0.deviceID == item.deviceID && $0.phone == item.receiver }
-        if phones.count <= 1, lines.count <= 1, knownCurrent {
-            return nil
-        }
-        return shortLine(
-            deviceID: item.deviceID,
-            receiver: item.receiver,
-            devices: devices,
-            sims: sims,
-            activeFilter: activeFilter
-        )
+    func shortLine(deviceID: String, receiver: String) -> String {
+        names[Line(deviceID, receiver)] ?? Self.neutralLine(receiver)
     }
 
-    static func threadHeader(
-        for item: Message,
-        previous: Message?,
-        allLoaded: [Message],
-        moreEarlier: Bool,
-        query: MessageQuery,
-        isolatedFocus: Bool,
-        devices: [Device],
-        sims: [SIM]
-    ) -> String? {
-        let pinnedLine = !query.device.isEmpty && !query.sim.isEmpty
+    func rowPrefix(for item: Message) -> String? {
+        guard !pinnedLine, onlyRegisteredLine != Line(item.deviceID, item.receiver) else { return nil }
+        return shortLine(deviceID: item.deviceID, receiver: item.receiver)
+    }
+
+    func threadHeader(for item: Message, previous: Message?, moreEarlier: Bool, isolatedFocus: Bool) -> String? {
         if let previous {
             guard !MessageGrouping.sameSource(previous, item) else { return nil }
-            return shortLine(
-                deviceID: item.deviceID,
-                receiver: item.receiver,
-                devices: devices,
-                sims: sims,
-                activeFilter: query
-            )
+        } else {
+            guard !pinnedLine else { return nil }
+            if !isolatedFocus, !moreEarlier, singleThreadSource,
+               onlyRegisteredLine == Line(item.deviceID, item.receiver) { return nil }
         }
-        if pinnedLine { return nil }
-        let lines = uniqueLines(in: sims)
-        let phones = activePhones(in: devices)
-        let singleThreadSource = allLoaded.allSatisfy { MessageGrouping.sameSource(item, $0) }
-        let knownCurrent = !item.receiver.isEmpty
-            && lines.contains { $0.deviceID == item.deviceID && $0.phone == item.receiver }
-        let provenUnique = !isolatedFocus && !moreEarlier && singleThreadSource
-            && knownCurrent && phones.count <= 1 && lines.count <= 1
-        guard !provenUnique else { return nil }
-        return shortLine(
-            deviceID: item.deviceID,
-            receiver: item.receiver,
-            devices: devices,
-            sims: sims,
-            activeFilter: query
-        )
+        return shortLine(deviceID: item.deviceID, receiver: item.receiver)
     }
 }
 
@@ -200,6 +169,7 @@ extension ReaderStore {
 
     func lineName(_ phone: String, on id: String) -> String {
         guard !phone.isEmpty else { return String(localized: "Unknown line") }
+        guard hasMetadata else { return SourceFormatting.neutralLine(phone) }
         guard let sim = sims.first(where: { $0.deviceID == id && $0.phone == phone }) else {
             let tail = String(phone.suffix(4))
             return String(localized: "Previous line ending in \(tail)")
@@ -211,28 +181,8 @@ extension ReaderStore {
         "\(sourceName(item.deviceID)) · \(lineName(item.receiver, on: item.deviceID))"
     }
 
-    func shortRowSource(for item: Message, activeFilter: MessageQuery = MessageQuery()) -> String? {
-        SourceFormatting.rowPrefix(for: item, devices: devices, sims: sims, activeFilter: activeFilter)
-    }
-
-    func shortThreadSource(
-        for item: Message,
-        previous: Message?,
-        allLoaded: [Message],
-        moreEarlier: Bool,
-        query: MessageQuery,
-        isolatedFocus: Bool
-    ) -> String? {
-        SourceFormatting.threadHeader(
-            for: item,
-            previous: previous,
-            allLoaded: allLoaded,
-            moreEarlier: moreEarlier,
-            query: query,
-            isolatedFocus: isolatedFocus,
-            devices: devices,
-            sims: sims
-        )
+    func sourceFormatting(for items: [Message], query: MessageQuery = MessageQuery()) -> SourceFormatting {
+        SourceFormatting(devices: devices, sims: state?.metadata?.sims, allLoaded: items, activeFilter: query)
     }
 }
 

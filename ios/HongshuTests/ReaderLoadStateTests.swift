@@ -334,7 +334,7 @@ final class ReaderLoadStateTests: XCTestCase {
         // Resolve the interrupted append first, then the refresh page.
         await source.resolveNextPage(.success(loadPage([loadItem(300)], head: 500)))
         await source.resolveNextPage(.success(loadPage([loadItem(302)], head: 501)))
-        await appendTask.value
+        _ = await appendTask.value
         await pullSameRev.value
         XCTAssertEqual(source.calls.count - callsBeforeRefresh, 1, "Same-revision pull-to-refresh reloads once")
         XCTAssertEqual(browser.rows.items.map(\.id), [302])
@@ -430,6 +430,96 @@ final class ReaderLoadStateTests: XCTestCase {
     }
 
     @MainActor
+    func testRefreshChecksLivePositionAtOrBeyondPriorDepthAndFetchesOnlyOneExtraPage() async {
+        let clock = ManualReaderClock()
+        func messages(_ range: ClosedRange<Int>) -> [Message] {
+            range.reversed().map { loadItem(Int64($0)) }
+        }
+        for (depth, newest, scrollDuringLoad) in [(49, 51, false), (50, 60, true), (50, 60, false), (49, 110, false)] {
+            let source = SuspendingPageSource()
+            let thread = ThreadState(sender: "DEMO")
+            let initial = Task { await thread.reload(from: source, clock: clock) }
+            await clock.settle()
+            await source.resolveNextPage(.success(loadPage(messages(1...depth), next: depth == 50 ? "more" : nil)))
+            _ = await initial.value
+            if !scrollDuringLoad { thread.anchor = 1 }
+            let refresh = Task { await thread.reload(from: source, clock: clock) }
+            await clock.settle()
+            if scrollDuringLoad {
+                XCTAssertEqual(thread.anchor, 50)
+                thread.anchor = 1
+            }
+            let oldest = newest - 49
+            await source.resolveNextPage(.success(loadPage(messages(oldest...newest), next: "more")))
+            XCTAssertEqual(source.pendingPageCount, 1)
+            XCTAssertEqual(source.calls.last?.cursor, String(oldest))
+            if source.pendingPageCount > 0 {
+                let more = newest > 100
+                await source.resolveNextPage(.success(loadPage(messages(max(1, oldest - 50)...(oldest - 1)),
+                                                               next: more ? "more" : nil)))
+            }
+            if source.pendingPageCount > 0 { await source.resolveNextPage(.failure(.invalidResponse)) }
+            _ = await refresh.value
+            XCTAssertEqual(source.calls.count, 3)
+            XCTAssertEqual(thread.anchor, newest > 100 ? 11 : 1)
+            XCTAssertEqual(thread.readBoundary?.id, thread.anchor)
+            XCTAssertTrue(thread.newMessages)
+        }
+    }
+
+    @MainActor
+    func testSameKeyRestartKeepsReplacementCategoryRecoveryAndThreadCompletion() async {
+        let clock = ManualReaderClock()
+        let browser = BrowserState(.conversations)
+        browser.chooseGroup(.personal)
+        let thread = ThreadState(sender: "DEMO")
+        for isThread in [false, true] {
+            let source = SuspendingPageSource()
+            func query() -> Task<Void, Never> {
+                Task {
+                    if isThread {
+                        await thread.runQuery(revision: 1, retry: 0, active: true, from: source, clock: clock)
+                    } else {
+                        await browser.runQuery(revision: 1, retry: 0, active: true, from: source, clock: clock)
+                    }
+                }
+            }
+            let old = query()
+            await clock.settle()
+            if isThread {
+                thread.cancelLoading()
+            } else {
+                browser.chooseGroup(.all)
+                browser.chooseGroup(.personal)
+            }
+            let replacement = query()
+            await clock.settle()
+            XCTAssertEqual(source.pendingPageCount, 2)
+            await source.resolveNextPage(.success(loadPage([loadItem(5)])))
+            await old.value
+            let joining = query()
+            await clock.settle()
+            XCTAssertEqual(source.calls.count, 2, "The replacement must still accept same-key waiters")
+            await source.resolveNextPage(isThread ? .success(loadPage([loadItem(6)])) : .failure(.aiDisabled))
+            if source.pendingPageCount > 0 { await source.resolveNextPage(.failure(.invalidResponse)) }
+            await replacement.value
+            await joining.value
+            if isThread {
+                let repeatQuery = query()
+                await clock.settle()
+                if source.pendingPageCount > 0 { await source.resolveNextPage(.failure(.invalidResponse)) }
+                await repeatQuery.value
+                XCTAssertEqual(source.calls.count, 2)
+                XCTAssertEqual(thread.readBoundary?.id, 6)
+            } else {
+                XCTAssertTrue(browser.categoryRemoved)
+                XCTAssertEqual(browser.scope.query.group, "")
+                XCTAssertNil(browser.rows.error)
+            }
+        }
+    }
+
+    @MainActor
     func testResolvedSelectionRollingOffPageKeepsVisibleAnchorAndArrival() async {
         let clock = ManualReaderClock()
         let source = SuspendingPageSource()
@@ -438,7 +528,7 @@ final class ReaderLoadStateTests: XCTestCase {
         await clock.settle()
         let first = (1...50).reversed().map { loadItem(Int64($0)) }
         await source.resolveNextPage(.success(loadPage(first, next: "more")))
-        await initial.value
+        _ = await initial.value
         XCTAssertEqual(thread.anchor, 1)
         thread.anchor = 30
 
@@ -448,7 +538,7 @@ final class ReaderLoadStateTests: XCTestCase {
         await source.resolveNextPage(.success(loadPage(next, next: "more")))
         XCTAssertEqual(source.pendingLookupCount, 0)
         if source.pendingLookupCount > 0 { await source.resolveNextLookup(loadItem(1)) }
-        await refresh.value
+        _ = await refresh.value
         XCTAssertEqual(thread.rows.items, next)
         XCTAssertEqual(thread.anchor, 30)
         XCTAssertEqual(thread.readBoundary?.id, 30)

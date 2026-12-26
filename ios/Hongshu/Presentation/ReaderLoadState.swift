@@ -148,7 +148,7 @@ enum BrowserPrimaryState: Equatable, Sendable {
 
 enum ThreadPrimaryState: Equatable, Sendable {
     case locked
-    case focusedHit(Message)
+    case focusedHit(Message, bannerError: String? = nil)
     case failure(message: String)
     case initialLoading(showIndicator: Bool)
     case updatingStale(showIndicator: Bool)
@@ -164,7 +164,7 @@ enum ThreadPrimaryState: Equatable, Sendable {
         let currentError = rows.errorScope == target ? rows.error : nil
 
         if matchesScope, !thread.initialFocusLoad, let focused = thread.focusedMessage {
-            return .focusedHit(focused)
+            return .focusedHit(focused, bannerError: currentError)
         }
 
         if let currentError, !rows.errorWasAppend, (!matchesScope || rows.items.isEmpty) {
@@ -195,4 +195,49 @@ struct QueryExecutionKey: Equatable, Sendable {
     let scope: SearchScope
     let revision: Int
     let retry: Int
+}
+
+/// A key identifies work that can be shared. Only the specific attempt that
+/// started the work may publish its completion, even if the key is reused.
+@MainActor
+final class QueryLoader {
+    private(set) var attemptID = UUID()
+    private var key: QueryExecutionKey?
+    private var task: Task<Void, Never>?
+    private(set) var completedKey: QueryExecutionKey?
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        key = nil
+        attemptID = UUID()
+    }
+
+    func run(_ key: QueryExecutionKey, pullStart: UUID? = nil,
+             load: @escaping @MainActor () async -> Bool,
+             onFinish: @escaping @MainActor () -> Void = {}) async {
+        if self.key == key {
+            if let task {
+                await task.value
+                return
+            }
+            // A revision observer may have already finished (even failed)
+            // during Hub reconciliation. A later pull has a fresh snapshot.
+            if let pullStart, pullStart != attemptID { return }
+        }
+        cancel()
+        self.key = key
+        completedKey = nil
+        let id = attemptID
+        let request = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            let committed = await load()
+            guard self.attemptID == id else { return }
+            self.task = nil
+            if committed { self.completedKey = key }
+            onFinish()
+        }
+        task = request
+        await request.value
+    }
 }

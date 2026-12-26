@@ -227,6 +227,7 @@ struct BrowserView: View {
     private var resultList: some View {
         let state = primaryState
         let interactive = state.allowsRowInteraction
+        let sources = store.sourceFormatting(for: rows.items, query: rows.displayed?.query ?? browser.scope.query)
         return ScrollViewReader { proxy in
             List(selection: $browser.highlightedID) {
                 if hasHeaderSection {
@@ -291,7 +292,7 @@ struct BrowserView: View {
                                     item: item,
                                     asMessage: rows.displayed?.result == .messages,
                                     filtered: rows.displayed?.filtered == true,
-                                    activeQuery: rows.displayed?.query ?? browser.scope.query,
+                                    sourcePrefix: sources.rowPrefix(for: item),
                                     selected: !compact && item.id == selectedID,
                                     showChevron: compact,
                                     open: { browser.select(item) }

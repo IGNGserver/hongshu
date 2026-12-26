@@ -121,17 +121,10 @@ final class MessageGroupingTests: XCTestCase {
         let aba = [sample(1, 0, line: "+10001", subscription: 1),
                    sample(2, 60_000, line: "+10002", subscription: 2),
                    sample(3, 120_000, line: "+10001", subscription: 1)]
+        let sources = SourceFormatting(devices: [devices[0]], sims: dualSims, allLoaded: aba)
         let abaHeaders = aba.enumerated().map { index, msg in
-            SourceFormatting.threadHeader(
-                for: msg,
-                previous: index > 0 ? aba[index - 1] : nil,
-                allLoaded: aba,
-                moreEarlier: false,
-                query: MessageQuery(sender: "DEMO"),
-                isolatedFocus: false,
-                devices: [devices[0]],
-                sims: dualSims
-            )
+            sources.threadHeader(for: msg, previous: index > 0 ? aba[index - 1] : nil,
+                                 moreEarlier: false, isolatedFocus: false)
         }
         XCTAssertEqual(abaHeaders, ["Home", "Work", "Home"])
 
@@ -139,10 +132,8 @@ final class MessageGroupingTests: XCTestCase {
         let crossDay = [sample(1, 0, line: "+10001", subscription: 1),
                         sample(2, 86_400_000, line: "+10001", subscription: 1)]
         XCTAssertEqual(
-            SourceFormatting.threadHeader(
-                for: crossDay[1], previous: crossDay[0], allLoaded: crossDay, moreEarlier: false,
-                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: dualSims
-            ),
+            SourceFormatting(devices: [devices[0]], sims: dualSims, allLoaded: crossDay)
+                .threadHeader(for: crossDay[1], previous: crossDay[0], moreEarlier: false, isolatedFocus: false),
             nil
         )
 
@@ -150,29 +141,17 @@ final class MessageGroupingTests: XCTestCase {
         let slotSwitch = [sample(1, 0, line: "+10001", subscription: 1),
                           sample(2, 60_000, line: "+10001", subscription: 2)]
         XCTAssertEqual(
-            SourceFormatting.threadHeader(
-                for: slotSwitch[1], previous: slotSwitch[0], allLoaded: slotSwitch, moreEarlier: false,
-                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: dualSims
-            ),
+            SourceFormatting(devices: [devices[0]], sims: dualSims, allLoaded: slotSwitch)
+                .threadHeader(for: slotSwitch[1], previous: slotSwitch[0], moreEarlier: false, isolatedFocus: false),
             "Home"
         )
 
         // Single-phone single-SIM unambiguous thread omits even the initial header, unless partial or historical.
         let singleSim = [SIM(deviceID: "A", phone: "+10001", label: "Home", subscriptionID: 1)]
         let oneMsg = [sample(1, 0, line: "+10001", subscription: 1)]
-        XCTAssertNil(
-            SourceFormatting.threadHeader(
-                for: oneMsg[0], previous: nil, allLoaded: oneMsg, moreEarlier: false,
-                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: singleSim
-            )
-        )
-        XCTAssertEqual(
-            SourceFormatting.threadHeader(
-                for: oneMsg[0], previous: nil, allLoaded: oneMsg, moreEarlier: true,
-                query: MessageQuery(sender: "DEMO"), isolatedFocus: false, devices: [devices[0]], sims: singleSim
-            ),
-            "Home"
-        )
+        let single = SourceFormatting(devices: [devices[0]], sims: singleSim, allLoaded: oneMsg)
+        XCTAssertNil(single.threadHeader(for: oneMsg[0], previous: nil, moreEarlier: false, isolatedFocus: false))
+        XCTAssertEqual(single.threadHeader(for: oneMsg[0], previous: nil, moreEarlier: true, isolatedFocus: false), "Home")
 
         // Duplicate SIM labels across two devices disambiguate with device name.
         let duplicateLabels = [
@@ -180,7 +159,8 @@ final class MessageGroupingTests: XCTestCase {
             SIM(deviceID: "B", phone: "+10009", label: "Main", subscriptionID: 1)
         ]
         XCTAssertEqual(
-            SourceFormatting.shortLine(deviceID: "B", receiver: "+10009", devices: devices, sims: duplicateLabels),
+            SourceFormatting(devices: devices, sims: duplicateLabels)
+                .shortLine(deviceID: "B", receiver: "+10009"),
             "Phone B · Main"
         )
     }
@@ -197,12 +177,9 @@ final class MessageGroupingTests: XCTestCase {
             SIM(deviceID: "p1", phone: "+12025550101", label: "Main", subscriptionID: 1),
             SIM(deviceID: "p2", phone: "+12025550102", label: "Main", subscriptionID: 1)
         ]
-        let phoneOneMain = SourceFormatting.shortLine(
-            deviceID: "p1", receiver: "+12025550101", devices: numberedPhones, sims: duplicateMain
-        )
-        let phoneTwoMain = SourceFormatting.shortLine(
-            deviceID: "p2", receiver: "+12025550102", devices: numberedPhones, sims: duplicateMain
-        )
+        let phoneSources = SourceFormatting(devices: numberedPhones, sims: duplicateMain)
+        let phoneOneMain = phoneSources.shortLine(deviceID: "p1", receiver: "+12025550101")
+        let phoneTwoMain = phoneSources.shortLine(deviceID: "p2", receiver: "+12025550102")
         XCTAssertLessThanOrEqual(phoneOneMain.count, 20)
         XCTAssertLessThanOrEqual(phoneTwoMain.count, 20)
         XCTAssertTrue(phoneOneMain.hasSuffix("· Main"), "Unexpected label: \(phoneOneMain)")
@@ -214,12 +191,9 @@ final class MessageGroupingTests: XCTestCase {
             SIM(deviceID: "p1", phone: "+12025550101", label: "China Mobile Primary Business Card", subscriptionID: 1),
             SIM(deviceID: "p1", phone: "+12025550102", label: "China Mobile Primary Business Card", subscriptionID: 2)
         ]
-        let simOne = SourceFormatting.shortLine(
-            deviceID: "p1", receiver: "+12025550101", devices: [numberedPhones[0]], sims: samePhoneLongLabels
-        )
-        let simTwo = SourceFormatting.shortLine(
-            deviceID: "p1", receiver: "+12025550102", devices: [numberedPhones[0]], sims: samePhoneLongLabels
-        )
+        let simSources = SourceFormatting(devices: [numberedPhones[0]], sims: samePhoneLongLabels)
+        let simOne = simSources.shortLine(deviceID: "p1", receiver: "+12025550101")
+        let simTwo = simSources.shortLine(deviceID: "p1", receiver: "+12025550102")
         XCTAssertLessThanOrEqual(simOne.count, 20)
         XCTAssertLessThanOrEqual(simTwo.count, 20)
         XCTAssertTrue(simOne.hasSuffix("· 0101"), "Unexpected label: \(simOne)")
@@ -237,12 +211,9 @@ final class MessageGroupingTests: XCTestCase {
             SIM(deviceID: "c1", phone: "+12025550101", label: "Main", subscriptionID: 1),
             SIM(deviceID: "c2", phone: "+12025550102", label: "Main", subscriptionID: 1)
         ]
-        let fleetOne = SourceFormatting.shortLine(
-            deviceID: "c1", receiver: "+12025550101", devices: collidingPhones, sims: collidingMain
-        )
-        let fleetTwo = SourceFormatting.shortLine(
-            deviceID: "c2", receiver: "+12025550102", devices: collidingPhones, sims: collidingMain
-        )
+        let fleetSources = SourceFormatting(devices: collidingPhones, sims: collidingMain)
+        let fleetOne = fleetSources.shortLine(deviceID: "c1", receiver: "+12025550101")
+        let fleetTwo = fleetSources.shortLine(deviceID: "c2", receiver: "+12025550102")
         XCTAssertLessThanOrEqual(fleetOne.count, 20)
         XCTAssertLessThanOrEqual(fleetTwo.count, 20)
         XCTAssertTrue(fleetOne.contains("· Main · 0101"), "Unexpected label: \(fleetOne)")
@@ -254,9 +225,8 @@ final class MessageGroupingTests: XCTestCase {
         let longLines = collidingMain.map {
             SIM(deviceID: $0.deviceID, phone: $0.phone, label: longLabel, subscriptionID: 1)
         }
-        let compact = SourceFormatting.shortLine(
-            deviceID: "c1", receiver: longLines[0].phone, devices: collidingPhones, sims: longLines
-        )
+        let compact = SourceFormatting(devices: collidingPhones, sims: longLines)
+            .shortLine(deviceID: "c1", receiver: longLines[0].phone)
         XCTAssertLessThanOrEqual(compact.count, 20)
         XCTAssertTrue(compact.hasSuffix("· 0101"))
 
@@ -265,12 +235,9 @@ final class MessageGroupingTests: XCTestCase {
             SIM(deviceID: "p1", phone: "+12025550101", label: "", subscriptionID: 1),
             SIM(deviceID: "p2", phone: "+13035550101", label: "", subscriptionID: 1)
         ]
-        let unlabeledOne = SourceFormatting.shortLine(
-            deviceID: "p1", receiver: "+12025550101", devices: numberedPhones, sims: unlabeled
-        )
-        let unlabeledTwo = SourceFormatting.shortLine(
-            deviceID: "p2", receiver: "+13035550101", devices: numberedPhones, sims: unlabeled
-        )
+        let unlabeledSources = SourceFormatting(devices: numberedPhones, sims: unlabeled)
+        let unlabeledOne = unlabeledSources.shortLine(deviceID: "p1", receiver: "+12025550101")
+        let unlabeledTwo = unlabeledSources.shortLine(deviceID: "p2", receiver: "+13035550101")
         XCTAssertLessThanOrEqual(unlabeledOne.count, 20)
         XCTAssertLessThanOrEqual(unlabeledTwo.count, 20)
         XCTAssertTrue(unlabeledOne.hasSuffix("· 0101"), "Unexpected label: \(unlabeledOne)")
@@ -291,10 +258,8 @@ final class MessageGroupingTests: XCTestCase {
             SIM(deviceID: "A", phone: "+19195550101", label: "👨‍👩‍👧‍👦长线路名称相同相同相同相同乙相同相同相同", subscriptionID: 9)
         ]
         func names(_ sims: [SIM]) -> [String] {
-            lines.map {
-                SourceFormatting.shortLine(deviceID: "A", receiver: $0.phone, devices: [], sims: sims,
-                                           activeFilter: MessageQuery(device: "A"))
-            }
+            let sources = SourceFormatting(devices: [], sims: sims, activeFilter: MessageQuery(device: "A"))
+            return lines.map { sources.shortLine(deviceID: "A", receiver: $0.phone) }
         }
         let rendered = names(lines)
         XCTAssertTrue(rendered[0].hasSuffix("1001"))
@@ -305,5 +270,61 @@ final class MessageGroupingTests: XCTestCase {
         XCTAssertEqual(rendered, names(lines.reversed()))
         let other = SIM(deviceID: "B", phone: "+10000000000", label: "Main", subscriptionID: 1)
         XCTAssertEqual(rendered, names(lines + [other]))
+    }
+
+    func testHistoricalRoutesDisambiguateAcrossPhonesAndWithinOnePhone() throws {
+        let devices = ["A", "B"].map {
+            Device(id: $0, name: $0, kind: "android", admin: false,
+                   upload: true, notify: false, revoked: false, createdAt: 1)
+        }
+        let current = [
+            SIM(deviceID: "A", phone: "+12025550101", label: "Home", subscriptionID: 1),
+            SIM(deviceID: "B", phone: "+12025550102", label: "Work", subscriptionID: 2)
+        ]
+        let a = sample(1, 0, line: "+12025551234")
+        let b = sample(2, 1, device: "B", line: "+13035551234")
+        let c = sample(3, 2, line: "+14045551234")
+        let repeatA = sample(4, 3, line: a.receiver, subscription: 9)
+        let across = SourceFormatting(devices: devices, sims: current, allLoaded: [a, b])
+        let first = try XCTUnwrap(across.rowPrefix(for: a))
+        let second = try XCTUnwrap(across.rowPrefix(for: b))
+        XCTAssertTrue(first.hasPrefix("A · "))
+        XCTAssertTrue(second.hasPrefix("B · "))
+        XCTAssertEqual(first, across.threadHeader(for: a, previous: nil, moreEarlier: false, isolatedFocus: false))
+        XCTAssertEqual(second, across.threadHeader(for: b, previous: a, moreEarlier: false, isolatedFocus: false))
+
+        let messages = [a, b, c, repeatA]
+        let all = SourceFormatting(devices: devices, sims: current, allLoaded: messages)
+        let reordered = SourceFormatting(devices: devices.reversed(), sims: current.reversed(),
+                                         allLoaded: messages.reversed())
+        let labels = try messages.map { try XCTUnwrap(all.rowPrefix(for: $0)) }
+        XCTAssertEqual(labels[0], labels[3])
+        XCTAssertEqual(Set(labels).count, 3)
+        XCTAssertEqual(labels, messages.compactMap { reordered.rowPrefix(for: $0) })
+        XCTAssertTrue(labels.allSatisfy { $0.count <= 20 && $0.contains("1234") && !$0.contains("51234") })
+
+        let scoped = SourceFormatting(devices: devices, sims: current, allLoaded: messages,
+                                      activeFilter: MessageQuery(device: "A"))
+        let home = try XCTUnwrap(scoped.rowPrefix(for: a))
+        let other = try XCTUnwrap(scoped.rowPrefix(for: c))
+        XCTAssertNotEqual(home, other)
+        XCTAssertTrue(home.hasSuffix("#1") && other.hasSuffix("#2"))
+        XCTAssertEqual(other, scoped.threadHeader(for: c, previous: a, moreEarlier: true, isolatedFocus: false))
+    }
+
+    func testMissingMetadataDoesNotRetireLinesBeforeSyncOrAfterCacheClear() {
+        let item = sample(1, 0, line: "+12025550000")
+        let sim = SIM(deviceID: "A", phone: item.receiver, label: "Home", subscriptionID: 1)
+        let tail = "0000"
+        let past = String(localized: "Past line \(tail)")
+        let inventories: [([SIM]?, String)] = [(nil, tail), ([sim], "Home"), (nil, tail), ([], past)]
+        for (sims, expected) in inventories {
+            let sources = SourceFormatting(devices: [], sims: sims, allLoaded: [item])
+            XCTAssertEqual(sources.threadHeader(for: item, previous: nil, moreEarlier: true, isolatedFocus: true), expected)
+            XCTAssertEqual(sources.rowPrefix(for: item), sims == [sim] ? nil : expected)
+        }
+        let unknown = sample(2, 1, line: "")
+        XCTAssertEqual(SourceFormatting(devices: [], sims: nil, allLoaded: [unknown]).rowPrefix(for: unknown),
+                       String(localized: "Unknown line"))
     }
 }

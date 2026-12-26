@@ -117,6 +117,7 @@ final class ReaderUITests: XCTestCase {
             XCTAssertTrue(codesOnly.waitForExistence(timeout: 8))
         }
         XCTAssertFalse(codesOnly.label.contains("Total messages"))
+        XCTAssertEqual(codesOnly.label, "Codes, messages: 1")
         XCTAssertTrue(codesOnly.isHittable)
         codesOnly.tap()
         XCTAssertTrue(normal.waitForNonExistence(timeout: 10))

@@ -119,11 +119,12 @@ final class PagedReader {
         scanned = 0
     }
 
+    @discardableResult
     func load(_ scope: SearchScope, from store: any ReaderPageSource, append: Bool = false,
-              preserving anchor: Int64? = nil,
-              beforeCommit: @MainActor (PageWindow) async -> Void = { _ in }) async {
+              preserving anchor: @MainActor () -> Int64? = { nil },
+              beforeCommit: @MainActor (PageWindow) async throws -> Void = { _ in }) async -> Bool {
         let request = scope.effective
-        if append, loading || !more || displayed != request { return }
+        if append, loading || !more || displayed != request { return false }
 
         let token = UUID()
         generation = token
@@ -151,6 +152,7 @@ final class PagedReader {
         let target = displayed == request && !append ? window.scanned : 0
         var candidate = append ? window : PageWindow()
         var restarted = false
+        var fetchedExtraPage = false
         do {
             repeat {
                 do {
@@ -163,12 +165,12 @@ final class PagedReader {
                         page = try await store.messages(request.query, before: candidate.before)
                     }
                     try Task.checkCancellation()
-                    guard token == generation else { return }
+                    guard token == generation else { return false }
                     try candidate.add(page, for: request)
                     scanned = candidate.scanned
                 } catch HubError.cursorReset where !restarted && request.result == .conversations {
                     // An invalid cursor or changed head invalidates the entire chain.
-                    guard token == generation else { return }
+                    guard token == generation else { return false }
                     restarted = true
                     candidate = PageWindow()
                     scanned = 0
@@ -178,24 +180,31 @@ final class PagedReader {
                 // Fetch at most one extra page if the anchor was displaced.
                 if !candidate.more { break }
                 if request.local == nil && candidate.scanned >= target {
-                    if let anchor, !append, request.result == .messages, candidate.scanned == target,
-                       !candidate.items.contains(where: { $0.id == anchor }) { continue }
+                    if !append, request.result == .messages, !fetchedExtraPage,
+                       let id = anchor(), !candidate.items.contains(where: { $0.id == id }) {
+                        fetchedExtraPage = true
+                        continue
+                    }
                     break
                 }
             } while true
             // Resolve any dependent navigation against the candidate while the
             // last committed window (including its arrival baseline) stays live.
-            await beforeCommit(candidate)
-            guard token == generation, !Task.isCancelled else { return }
+            try await beforeCommit(candidate)
+            guard token == generation, !Task.isCancelled else { return false }
             window = candidate
             displayed = request
             updateGrouping()
+            return true
+        } catch is CancellationError {
+            return false
         } catch {
-            guard token == generation, !Task.isCancelled else { return }
+            guard token == generation, !Task.isCancelled else { return false }
             if case HubError.aiDisabled = error { groupUnavailable = true }
             self.error = error.localizedDescription
             self.errorScope = request
             self.errorWasAppend = append
+            return false
         }
     }
 }

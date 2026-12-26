@@ -234,7 +234,7 @@
 "Shortcuts" = "Shortcuts";
 "SIM cards" = "SIM cards";
 "Code messages" = "Code messages";
-"%@ · Total messages: %lld" = "%@ · Total messages: %lld";
+"%@, messages: %@" = "%@, messages: %@";
 "Exact sender…" = "Exact sender…";
 "Testing…" = "Testing…";
 "Signing in…" = "Signing in…";

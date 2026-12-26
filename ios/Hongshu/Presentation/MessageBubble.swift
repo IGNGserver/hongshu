@@ -36,7 +36,7 @@ struct MessageBubble: View {
     var newlyArrived = false
     let inspect: () -> Void
     @State private var reveal = false
-    @State private var copyController = CodeCopyController()
+    @State private var copyController: CodeCopyController
     @State private var arrivalRevealed = true
 
     init(
@@ -46,6 +46,7 @@ struct MessageBubble: View {
         showSentOrigin: Bool = false,
         selected: Bool,
         newlyArrived: Bool = false,
+        copyController: CodeCopyController = CodeCopyController(),
         inspect: @escaping () -> Void
     ) {
         self.item = item
@@ -54,6 +55,7 @@ struct MessageBubble: View {
         self.showSentOrigin = showSentOrigin
         self.selected = selected
         self.newlyArrived = newlyArrived
+        self._copyController = State(initialValue: copyController)
         self.inspect = inspect
         self._arrivalRevealed = State(initialValue: !newlyArrived)
     }

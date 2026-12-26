@@ -116,7 +116,6 @@ struct CodeCopyButton: View {
         .accessibilityValue(controller.copied ? Text("Copied") : Text(""))
         .accessibilityLabel("Copy code")
         .accessibilityIdentifier(controller.copied ? "code.copied" : "code.copy")
-        .designHaptic(.success, trigger: controller.successTrigger)
 
         if prominent {
             button.designPrimaryAction()
@@ -148,7 +147,7 @@ struct ResultRow: View {
     let item: Message
     let asMessage: Bool
     let filtered: Bool
-    var activeQuery = MessageQuery()
+    let sourcePrefix: String?
     let selected: Bool
     let showChevron: Bool
     let open: () -> Void
@@ -159,10 +158,6 @@ struct ResultRow: View {
 
     private var unread: Int64 {
         asMessage ? (store.isUnread(item) ? 1 : 0) : item.unreadCount ?? 0
-    }
-
-    private var sourcePrefix: String? {
-        store.shortRowSource(for: item, activeFilter: activeQuery)
     }
 
     private var spokenLabel: String {
@@ -241,7 +236,7 @@ struct ArrivalHint: View {
             if item.containsCode {
                 Text(verbatim: scene.title(for: item.sender, alias: item.contact, store: store))
                     .font(.headline)
-                if let shortSource = store.shortRowSource(for: item) {
+                if let shortSource = store.sourceFormatting(for: [item]).rowPrefix(for: item) {
                     Text(verbatim: shortSource)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -294,6 +289,7 @@ struct CodeControls: View {
                 DesignStatusBanner(message: failure, tone: .error)
             }
         }
+        .designHaptic(.success, trigger: controller.successTrigger)
         .designHaptic(.error, trigger: controller.failureTrigger)
         .onChange(of: item) { old, new in
             controller.resetIfChanged(from: old, to: new)

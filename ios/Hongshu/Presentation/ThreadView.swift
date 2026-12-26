@@ -30,17 +30,17 @@ struct ThreadView: View {
             switch state {
             case .locked:
                 Color.clear
-            case let .focusedHit(selected):
+            case let .focusedHit(selected, bannerError):
                 ScrollView {
                     VStack(spacing: 16) {
+                        if let bannerError {
+                            DesignStatusBanner(message: bannerError, tone: .error)
+                            Button("Try again") { retry += 1 }
+                        }
                         Text("Selected message").font(.headline)
-                        let header = store.shortThreadSource(
-                            for: selected,
-                            previous: nil,
-                            allLoaded: [selected],
-                            moreEarlier: true,
-                            query: thread.scope.query,
-                            isolatedFocus: true
+                        let sources = store.sourceFormatting(for: rows.items + [selected], query: thread.scope.query)
+                        let header = sources.threadHeader(
+                            for: selected, previous: nil, moreEarlier: true, isolatedFocus: true
                         )
                         bubble(
                             selected,
@@ -226,6 +226,7 @@ struct ThreadView: View {
             showUpdating = state == .updatingStale(showIndicator: true)
         }
         let chronological = Array(rows.items.reversed())
+        let sources = store.sourceFormatting(for: chronological, query: thread.scope.query)
         return ScrollView {
             if let bannerError {
                 VStack(spacing: 8) {
@@ -250,13 +251,8 @@ struct ThreadView: View {
                 ForEach(Array(chronological.enumerated()), id: \.element.id) { index, item in
                     let previous = index > 0 ? chronological[index - 1] : nil
                     let group = rows.grouping[item.id] ?? .isolated
-                    let sourceHeader = store.shortThreadSource(
-                        for: item,
-                        previous: previous,
-                        allLoaded: chronological,
-                        moreEarlier: rows.more,
-                        query: thread.scope.query,
-                        isolatedFocus: false
+                    let sourceHeader = sources.threadHeader(
+                        for: item, previous: previous, moreEarlier: rows.more, isolatedFocus: false
                     )
                     let directionChanged = previous.map { $0.direction != item.direction } ?? true
                     let showSentOrigin = item.sent && group.starts && (directionChanged || contrast == .increased)

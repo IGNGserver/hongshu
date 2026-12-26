@@ -234,7 +234,7 @@
 "Shortcuts" = "快捷入口";
 "SIM cards" = "手机卡";
 "Code messages" = "验证码短信";
-"%@ · Total messages: %lld" = "%@ · 短信总数 %lld";
+"%@, messages: %@" = "%@，%@ 条短信";
 "Exact sender…" = "精确对端…";
 "Testing…" = "正在测试…";
 "Signing in…" = "正在登录…";
