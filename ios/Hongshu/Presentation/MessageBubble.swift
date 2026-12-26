@@ -175,11 +175,9 @@ struct MessageBubble: View {
                 arrivalRevealed = true
             }
         }
-        .onChange(of: item.id) {
-            reveal = false
-            copyController.reset()
+        .onChange(of: item) { old, new in
+            if copyController.resetIfChanged(from: old, to: new) { reveal = false }
         }
-        .onChange(of: item.analysis) { reveal = false }
         .onChange(of: phase) { if phase != .active { reveal = false } }
         .onDisappear { copyController.reset() }
         .designHaptic(.error, trigger: copyController.failureTrigger)

@@ -200,4 +200,19 @@ final class SyncSessionTests: XCTestCase {
             XCTAssertEqual(store.identity, originalIdentity)
         }
     }
+
+    @MainActor
+    func testCopyTapRejectsExpirySinceLastSceneTick() async throws {
+        try await withSession { store, _, platform, sceneID in
+            let controller = CodeCopyController()
+            var message = Sample.message(103)
+            let expiry = store.now - 1
+            message.analysis = Analysis(otp: "123", expiresAt: expiry, category: "otp", manual: false,
+                                        state: "complete", error: "", revision: 1)
+            XCTAssertTrue(message.codeAvailable(at: expiry - 1))
+            controller.perform(item: message, store: store, sceneID: sceneID)
+            XCTAssertFalse(controller.copying)
+            XCTAssertEqual(platform.clipboardWrites, 0)
+        }
+    }
 }

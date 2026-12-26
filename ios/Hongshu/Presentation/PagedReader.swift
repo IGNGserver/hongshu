@@ -120,7 +120,8 @@ final class PagedReader {
     }
 
     func load(_ scope: SearchScope, from store: any ReaderPageSource, append: Bool = false,
-              preserving anchor: Int64? = nil) async {
+              preserving anchor: Int64? = nil,
+              beforeCommit: @MainActor (PageWindow) async -> Void = { _ in }) async {
         let request = scope.effective
         if append, loading || !more || displayed != request { return }
 
@@ -182,7 +183,10 @@ final class PagedReader {
                     break
                 }
             } while true
-            guard token == generation else { return }
+            // Resolve any dependent navigation against the candidate while the
+            // last committed window (including its arrival baseline) stays live.
+            await beforeCommit(candidate)
+            guard token == generation, !Task.isCancelled else { return }
             window = candidate
             displayed = request
             updateGrouping()

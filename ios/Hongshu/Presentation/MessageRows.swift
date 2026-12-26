@@ -21,7 +21,18 @@ final class CodeCopyController {
         failure = nil
     }
 
+    @discardableResult
+    func resetIfChanged(from old: Message, to new: Message) -> Bool {
+        guard old.id != new.id || old.scope != new.scope || old.sender != new.sender
+            || old.direction != new.direction || old.body != new.body || old.analysis != new.analysis
+        else { return false }
+        reset()
+        return true
+    }
+
     func perform(item: Message, textOnly: Bool = false, store: ReaderStore, sceneID: UUID) {
+        // The scene clock or an already-presented menu may predate expiry.
+        guard textOnly ? !item.containsCode : item.codeAvailable(at: store.now) else { return }
         perform {
             try await store.copy(item, sceneID: sceneID, textOnly: textOnly)
         }
@@ -43,7 +54,16 @@ final class CodeCopyController {
         copied = false
         copying = true
         activeTask = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled, self.activeRequestID == token else { return }
+            guard let self, self.activeRequestID == token else { return }
+            defer {
+                if self.activeRequestID == token {
+                    self.copying = false
+                    self.copied = false
+                    self.activeRequestID = nil
+                    self.activeTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
             do {
                 try await operation()
                 guard !Task.isCancelled, self.activeRequestID == token else { return }
@@ -52,16 +72,8 @@ final class CodeCopyController {
                 self.successTrigger += 1
                 announce(String(localized: "Copied"))
                 try? await Task.sleep(for: holdDuration)
-                guard !Task.isCancelled, self.activeRequestID == token else { return }
-                self.copied = false
-                self.activeRequestID = nil
-                self.activeTask = nil
             } catch {
                 guard !Task.isCancelled, self.activeRequestID == token else { return }
-                self.copying = false
-                self.copied = false
-                self.activeRequestID = nil
-                self.activeTask = nil
                 if !(error is CancellationError) {
                     self.failure = error.localizedDescription
                     self.failureTrigger += 1
@@ -283,7 +295,9 @@ struct CodeControls: View {
             }
         }
         .designHaptic(.error, trigger: controller.failureTrigger)
-        .onChange(of: item.id) { controller.reset() }
+        .onChange(of: item) { old, new in
+            controller.resetIfChanged(from: old, to: new)
+        }
         .onDisappear {
             if externalController == nil { controller.reset() }
         }

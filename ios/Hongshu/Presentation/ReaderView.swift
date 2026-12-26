@@ -20,9 +20,17 @@ struct ReaderView: View {
     }
 }
 
-private struct ExpiryClockKey: Equatable {
+struct ExpiryClockKey: Equatable {
     let active: Bool
     let revision: Int
+    let deadline: Int64?
+
+    @MainActor
+    init(scene: ReaderScene, active: Bool, revision: Int, suggestion: Message?) {
+        self.active = active
+        self.revision = revision
+        deadline = scene.nextCodeExpiry(after: scene.now, suggestion: suggestion)
+    }
 }
 
 private struct Workspace: View {
@@ -81,14 +89,17 @@ private struct Workspace: View {
             compactColumn = visible ? .detail : .content
         }
         .onDisappear { store.showing(nil, sceneID: scene.id) }
-        .task(id: ExpiryClockKey(active: phase == .active, revision: store.revision)) {
+        .task(id: ExpiryClockKey(
+            scene: scene, active: phase == .active, revision: store.revision, suggestion: store.suggestion
+        )) {
             guard phase == .active else { return }
             // One clock for the whole visible scene, waking early for the nearest
             // visible code deadline and rescheduling whenever new messages arrive.
             while !Task.isCancelled {
                 let current = store.now
                 scene.now = current
-                let delay = scene.nextCodeExpiryDelayMilliseconds(from: current, suggestion: store.suggestion)
+                let deadline = scene.nextCodeExpiry(after: current, suggestion: store.suggestion)
+                let delay = min(10_000, deadline.map { $0 - current } ?? 10_000)
                 do {
                     try await Task.sleep(for: .milliseconds(delay))
                 } catch {

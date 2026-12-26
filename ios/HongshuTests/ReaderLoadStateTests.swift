@@ -430,56 +430,106 @@ final class ReaderLoadStateTests: XCTestCase {
     }
 
     @MainActor
-    func testOffPageFocusRolloverOnRefreshUsesUpdatingStaleInsteadOfBlankInitialLoading() async {
+    func testResolvedSelectionRollingOffPageKeepsVisibleAnchorAndArrival() async {
         let clock = ManualReaderClock()
         let source = SuspendingPageSource()
-        let thread = ThreadState(sender: "DEMO", focusID: 42)
-
-        // Initial load finds focusID = 42 on page 1, so the full thread renders as .messages.
-        let initial = Task {
-            await thread.runQuery(revision: 1, retry: 0, active: true, from: source, clock: clock)
-        }
+        let thread = ThreadState(sender: "DEMO", focusID: 1)
+        let initial = Task { await thread.reload(from: source, clock: clock) }
         await clock.settle()
-        await source.resolveNextPage(.success(loadPage([loadItem(43), loadItem(42)])))
+        let first = (1...50).reversed().map { loadItem(Int64($0)) }
+        await source.resolveNextPage(.success(loadPage(first, next: "more")))
         await initial.value
-        XCTAssertNil(thread.focusedMessage)
-        XCTAssertEqual(thread.anchor, 42)
+        XCTAssertEqual(thread.anchor, 1)
+        thread.anchor = 30
+
+        let next = [loadItem(51)] + Array(first.dropLast())
+        let refresh = Task { await thread.reload(from: source, clock: clock) }
+        await clock.settle()
+        await source.resolveNextPage(.success(loadPage(next, next: "more")))
+        XCTAssertEqual(source.pendingLookupCount, 0)
+        if source.pendingLookupCount > 0 { await source.resolveNextLookup(loadItem(1)) }
+        await refresh.value
+        XCTAssertEqual(thread.rows.items, next)
+        XCTAssertEqual(thread.anchor, 30)
+        XCTAssertEqual(thread.readBoundary?.id, 30)
+        XCTAssertTrue(thread.newMessages)
+        XCTAssertTrue(thread.canJump)
         XCTAssertEqual(
             ThreadPrimaryState.resolve(thread: thread, locked: false),
             .messages(refreshing: false, loadingEarlier: false, bannerError: nil, earlierError: nil)
         )
+        thread.jumpToLatest()
+        XCTAssertEqual(thread.anchor, 51)
+        XCTAssertFalse(thread.newMessages)
+        XCTAssertFalse(thread.canJump)
+    }
 
-        // Refresh brings a newer page 1 where message 42 rolled off-page and requires an async lookup.
-        let refreshClock = ManualReaderClock()
-        let refresh = Task {
-            await thread.runQuery(revision: 2, retry: 0, active: true, from: source, clock: refreshClock)
+    @MainActor
+    func testPendingFocusRetainsWindowAcrossEmptyAndSupersededLookups() async {
+        let clock = ManualReaderClock()
+        let source = SuspendingPageSource()
+        let thread = ThreadState(sender: "DEMO", focusID: 42)
+        let original = [loadItem(50), loadItem(30)]
+        func load(_ revision: Int) -> Task<Void, Never> {
+            Task {
+                await thread.runQuery(revision: revision, retry: 0, active: true, from: source, clock: clock)
+            }
         }
-        await refreshClock.settle()
-        await source.resolveNextPage(.success(loadPage([loadItem(200), loadItem(199)])))
+        let initial = load(1)
+        await clock.settle()
+        await source.resolveNextPage(.success(loadPage(original)))
+        await source.resolveNextLookup(nil)
+        await initial.value
+        XCTAssertTrue(thread.lookupFailed)
+        XCTAssertEqual(thread.anchor, 50)
+
+        let empty = load(2)
+        await clock.settle()
+        await source.resolveNextPage(.success(loadPage([])))
         XCTAssertTrue(thread.resolvingFocus)
         XCTAssertFalse(thread.initialFocusLoad)
-
-        // Already-loaded content must stay mounted via .updatingStale instead of collapsing to .initialLoading.
+        XCTAssertEqual(thread.rows.items, original)
+        await clock.advance(to: 149)
         XCTAssertEqual(
             ThreadPrimaryState.resolve(thread: thread, locked: false),
             .updatingStale(showIndicator: false)
         )
-        await refreshClock.advance(to: 149)
-        XCTAssertEqual(
-            ThreadPrimaryState.resolve(thread: thread, locked: false),
-            .updatingStale(showIndicator: false)
-        )
-        await refreshClock.advance(to: 150)
+        await clock.advance(to: 150)
         XCTAssertEqual(
             ThreadPrimaryState.resolve(thread: thread, locked: false),
             .updatingStale(showIndicator: true)
         )
 
+        let next = [loadItem(51)] + original
+        let interrupted = load(3)
+        await clock.settle()
+        await source.resolveNextPage(.success(loadPage(next)))
         await source.resolveNextLookup(loadItem(42))
-        await refresh.value
+        await empty.value
+        XCTAssertEqual(thread.rows.items, original)
+        let latest = load(4)
+        await clock.settle()
+        await source.resolveNextPage(.success(loadPage(next)))
+        thread.anchor = 30
+        await source.resolveNextLookup(loadItem(42))
+        await interrupted.value
+        XCTAssertEqual(thread.rows.items, original)
+        await source.resolveNextLookup(loadItem(42))
+        await latest.value
         XCTAssertFalse(thread.resolvingFocus)
         XCTAssertFalse(thread.indicatorVisible)
-        XCTAssertEqual(thread.anchor, 42)
-        XCTAssertEqual(ThreadPrimaryState.resolve(thread: thread, locked: false), .focusedHit(loadItem(42)))
+        XCTAssertEqual(thread.rows.items, next)
+        XCTAssertEqual(thread.anchor, 30)
+        XCTAssertEqual(thread.readBoundary?.id, 30)
+        XCTAssertTrue(thread.newMessages)
+        XCTAssertTrue(thread.canJump)
+        XCTAssertEqual(
+            ThreadPrimaryState.resolve(thread: thread, locked: false),
+            .messages(refreshing: false, loadingEarlier: false, bannerError: nil, earlierError: nil)
+        )
+        thread.showRecent()
+        XCTAssertEqual(thread.anchor, 51)
+        XCTAssertFalse(thread.newMessages)
+        XCTAssertFalse(thread.canJump)
     }
 }

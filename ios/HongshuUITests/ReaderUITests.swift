@@ -2,6 +2,20 @@
 import XCTest
 
 final class ReaderUITests: XCTestCase {
+    // XCUI derives dimensions from screen coordinates. Allow a few units
+    // of floating-point rounding at the minimum, far below one pixel.
+    private func meetsMinimum(_ dimension: CGFloat) -> Bool {
+        let minimum: CGFloat = 44
+        return dimension.isFinite && dimension >= minimum - 16 * minimum.ulp
+    }
+
+    func testMinimumHitSizeOnlyToleratesFloatingPointNoise() {
+        XCTAssertTrue(meetsMinimum(43.99999999999997))
+        XCTAssertTrue(meetsMinimum(44))
+        XCTAssertFalse(meetsMinimum(43.999999))
+        XCTAssertFalse(meetsMinimum(44 - 1.0 / 3))
+    }
+
     private struct Fixture: Decodable {
         let port: UInt16
         let password: String
@@ -54,7 +68,7 @@ final class ReaderUITests: XCTestCase {
         let probe = app.buttons["login.test"]
         XCTAssertTrue(probe.waitForExistence(timeout: 5))
         XCTAssertFalse(probe.isEnabled)
-        XCTAssertGreaterThanOrEqual(probe.frame.height, 44)
+        XCTAssertTrue(meetsMinimum(probe.frame.height))
         focusAndType(origin, text: "http://127.0.0.1:\(fixture.port)", in: app)
         XCTAssertTrue(probe.isEnabled)
         if !probe.isHittable { app.swipeUp() }
@@ -77,7 +91,7 @@ final class ReaderUITests: XCTestCase {
 
         let copy = app.buttons["code.copy"]
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
-        XCTAssertGreaterThanOrEqual(copy.frame.height, 44)
+        XCTAssertTrue(meetsMinimum(copy.frame.height))
         XCTAssertFalse(normal.label.isEmpty)
         copy.tap()
         XCTAssertTrue(app.buttons["code.copied"].waitForExistence(timeout: 8))
@@ -140,11 +154,13 @@ final class ReaderUITests: XCTestCase {
         // One sender spans Home (+12025550101) and Work (+12025550102). Both lines are in the same thread.
         XCTAssertEqual(bubbles.count, 3)
         let expectedLines = ["+12025550101", "+12025550102", "+12025550101"]
-        for index in 0..<3 {
+        // Repeat the last incoming row to also exercise its blank trailing area.
+        for (index, tapBlankArea) in [(0, false), (1, false), (2, false), (2, true)] {
             let item = bubbles.element(boundBy: index)
             XCTAssertTrue(item.waitForExistence(timeout: 5))
-            XCTAssertGreaterThanOrEqual(item.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+            let frame = item.frame
+            XCTAssertTrue(meetsMinimum(frame.width), "Bubble width below 44 pt: \(frame.width)")
+            XCTAssertTrue(meetsMinimum(frame.height), "Bubble height below 44 pt: \(frame.height)")
             if index == 0 {
                 // H1: Ordinary message bubble surface directly presents Hongshu's context menu.
                 item.press(forDuration: 1.0)
@@ -153,6 +169,9 @@ final class ReaderUITests: XCTestCase {
                 let detailsAction = app.buttons["Message details"].firstMatch
                 XCTAssertTrue(detailsAction.exists)
                 detailsAction.tap()
+            } else if tapBlankArea {
+                item.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                    .withOffset(CGVector(dx: 12, dy: 0)).tap()
             } else {
                 item.tap()
             }

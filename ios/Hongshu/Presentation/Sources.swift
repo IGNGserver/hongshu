@@ -25,7 +25,7 @@ enum SourceFormatting {
     private static func clamp(_ text: String, limit: Int = maxPrefixGraphemes) -> String {
         guard text.count > limit else { return text }
         // Keep numbered endings visible, including when the device budget is small.
-        let end = min(3, (limit - 1) / 2)
+        let end = min(4, (limit - 1) / 2)
         let head = String(text.prefix(limit - end - 1)).trimmingCharacters(in: .whitespaces)
         let tail = String(text.suffix(end)).trimmingCharacters(in: .whitespaces)
         return "\(head)…\(tail)"
@@ -48,7 +48,10 @@ enum SourceFormatting {
         sims: [SIM],
         activeFilter: MessageQuery = MessageQuery()
     ) -> String {
-        let lines = uniqueLines(in: sims)
+        let lines = uniqueLines(in: sims).filter {
+            (activeFilter.device.isEmpty || $0.deviceID == activeFilter.device)
+                && (activeFilter.sim.isEmpty || $0.phone == activeFilter.sim)
+        }
         let phones = activePhones(in: devices)
         let devName = deviceName(deviceID, in: devices)
 
@@ -60,7 +63,7 @@ enum SourceFormatting {
             return clamp(unknown)
         }
 
-        guard let sim = lines.first(where: { $0.deviceID == deviceID && $0.phone == receiver }) else {
+        guard let index = lines.firstIndex(where: { $0.deviceID == deviceID && $0.phone == receiver }) else {
             let past: String
             if let tail = tailDigits(receiver) {
                 past = String(localized: "Past line \(tail)")
@@ -70,40 +73,49 @@ enum SourceFormatting {
             return clamp(past)
         }
 
-        let trimmed = sim.label.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            let base = tailDigits(sim.phone) ?? sim.phone
-            let collisions = lines.filter {
-                $0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && (tailDigits($0.phone) ?? $0.phone) == base
-            }
-            if collisions.count > 1, activeFilter.device.isEmpty {
-                return joined(devName, base)
-            }
-            return clamp(base)
+        // Compare the actual display strings after each shortening step.
+        // A raw label can also collide with another line's generated label.
+        func label(_ line: SIM) -> String {
+            let name = line.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? (tailDigits(line.phone) ?? line.phone) : name
+        }
+        var names = lines.map { clamp(label($0)) }
+        func collisions() -> [[Int]] {
+            Dictionary(grouping: lines.indices) { names[$0].lowercased() }
+                .values.filter { $0.count > 1 }
         }
 
-        let matchingLabel = lines.filter {
-            $0.label.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare(trimmed) == .orderedSame
+        var withDevice = Set<Int>()
+        for group in collisions() where Set(group.map { lines[$0].deviceID }).count > 1 {
+            for i in group {
+                withDevice.insert(i)
+                names[i] = joined(deviceName(lines[i].deviceID, in: devices), label(lines[i]))
+            }
         }
-        guard matchingLabel.count > 1 else {
-            return clamp(trimmed)
+        for i in collisions().joined() {
+            let line = lines[i]
+            guard let tail = tailDigits(line.phone), label(line) != tail else { continue }
+            names[i] = withDevice.contains(i)
+                ? joined(deviceName(line.deviceID, in: devices), label(line), tail: tail)
+                : joined(label(line), tail)
         }
 
-        let sameDeviceCollision = matchingLabel.contains { $0.deviceID == deviceID && $0.phone != receiver }
-        let crossDeviceCollision = matchingLabel.contains { $0.deviceID != deviceID }
-        let includeDevice = crossDeviceCollision && activeFilter.device.isEmpty
-        let pair = includeDevice ? joined(devName, trimmed) : clamp(trimmed)
-        let sameDeviceNameCollision = crossDeviceCollision && matchingLabel.contains {
-            guard $0.deviceID != deviceID else { return false }
-            let otherName = deviceName($0.deviceID, in: devices)
-            return otherName == devName || (includeDevice && joined(otherName, trimmed) == pair)
+        // Stable across metadata reordering and subscription changes. Keep
+        // the phone suffix visible without exposing any additional digits.
+        let ties = collisions().joined().sorted {
+            (lines[$0].deviceID, lines[$0].phone) < (lines[$1].deviceID, lines[$1].phone)
         }
-        if sameDeviceCollision || sameDeviceNameCollision, let tail = tailDigits(receiver) {
-            return includeDevice ? joined(devName, trimmed, tail: tail) : joined(trimmed, tail)
+        var used = Set(names.map { $0.lowercased() })
+        var ordinal = 0
+        for i in ties {
+            let base = names[i]
+            repeat {
+                ordinal += 1
+                let suffix = " #\(ordinal)"
+                names[i] = clamp(base, limit: maxPrefixGraphemes - suffix.count) + suffix
+            } while !used.insert(names[i].lowercased()).inserted
         }
-        return pair
+        return names[index]
     }
 
     static func rowPrefix(

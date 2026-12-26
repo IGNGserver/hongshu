@@ -315,7 +315,30 @@ final class PresentationTests: XCTestCase {
         thread.anchor = 139
         await thread.reload(from: store)
         XCTAssertEqual(thread.anchor, 139)
+        XCTAssertEqual(thread.readBoundary?.id, 139)
         XCTAssertTrue(thread.newMessages)
+        XCTAssertTrue(thread.canJump)
+    }
+
+    @MainActor
+    func testEvictedSelectionFallsBackToLoadedContextAndCanJump() async {
+        let store = PageFixture()
+        store.lookupResult = sample(42)
+        store.results = [
+            .success(page([sample(43), sample(42)])),
+            .success(page([sample(200), sample(199)]))
+        ]
+        let thread = ThreadState(sender: "DEMO", focusID: 42)
+        await thread.reload(from: store)
+        XCTAssertEqual(thread.anchor, 42)
+        await thread.reload(from: store)
+        XCTAssertTrue(store.inspected.isEmpty)
+        XCTAssertEqual(thread.readBoundary?.id, 199)
+        XCTAssertTrue(thread.newMessages)
+        XCTAssertTrue(thread.canJump)
+        thread.jumpToLatest()
+        XCTAssertEqual(thread.anchor, 200)
+        XCTAssertFalse(thread.newMessages)
     }
 
     @MainActor
@@ -625,5 +648,93 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(controller.copied)
         XCTAssertEqual(controller.successTrigger, 1)
         XCTAssertEqual(announcements, [String(localized: "Copied")])
+    }
+
+    @MainActor
+    func testExpiryDeadlineFollowsPageAndFocusWithoutRevisionChange() async {
+        let scene = ReaderScene(id: UUID())
+        scene.now = 10_000
+        let store = PageFixture()
+        let thread = ThreadState(sender: "DEMO", focusID: 1)
+        scene.inbox.thread = thread
+        func clock() -> ExpiryClockKey {
+            ExpiryClockKey(scene: scene, active: true, revision: 1, suggestion: nil)
+        }
+        let empty = clock()
+        XCTAssertNil(empty.deadline)
+        store.results = [.success(page([sample(2, code: "123", expiry: 14_000)])), .success(page([]))]
+        await scene.codes.rows.load(scene.codes.scope, from: store)
+        let pageClock = clock()
+        XCTAssertNotEqual(pageClock, empty)
+        XCTAssertEqual(pageClock.deadline, 14_000)
+        store.lookupResult = sample(1, code: "456", expiry: 11_000)
+        await thread.reload(from: store)
+        XCTAssertNotEqual(clock(), pageClock)
+        XCTAssertEqual(clock().deadline, 11_000)
+        XCTAssertEqual(scene.nextCodeExpiry(after: scene.now, suggestion: sample(3, code: "789", expiry: 10_001)), 10_001)
+        scene.now = 11_000
+        XCTAssertEqual(clock(), pageClock)
+        scene.now = 14_000
+        XCTAssertEqual(clock(), empty)
+    }
+
+    @MainActor
+    func testCopyReplacementDuringSuspensionHoldAndFailure() async {
+        let controller = CodeCopyController()
+        let old = sample(1, code: "123")
+        var corrected = old
+        corrected.analysis = sample(1, code: "456").analysis
+        var task: Task<Void, Never>?
+        let suspended: CheckedContinuation<Void, Never> = await withCheckedContinuation { ready in
+            task = controller.perform(operation: {
+                await withCheckedContinuation { ready.resume(returning: $0) }
+            }, announce: { _ in XCTFail("Stale announcement") })
+        }
+        XCTAssertTrue(controller.resetIfChanged(from: old, to: corrected))
+        suspended.resume()
+        await task?.value
+        XCTAssertFalse(controller.copying)
+        XCTAssertEqual(controller.successTrigger, 0)
+
+        await withCheckedContinuation { ready in
+            task = controller.perform(operation: {}, announce: { _ in ready.resume() }, holdDuration: .seconds(60))
+        }
+        XCTAssertTrue(controller.copied)
+        var renamed = corrected
+        renamed.contact = "Synthetic contact"
+        XCTAssertFalse(controller.resetIfChanged(from: corrected, to: renamed))
+        XCTAssertTrue(controller.copied)
+        XCTAssertTrue(controller.resetIfChanged(from: corrected, to: old))
+        XCTAssertFalse(controller.copied)
+        await task?.value
+
+        await controller.perform(operation: { throw HubError.offline })?.value
+        XCTAssertNotNil(controller.failure)
+        XCTAssertTrue(controller.resetIfChanged(from: old, to: corrected))
+        XCTAssertNil(controller.failure)
+        XCTAssertTrue(controller.resetIfChanged(from: corrected, to: sample(1, code: "456")), "Body-only edit")
+    }
+
+    @MainActor
+    func testDirectCopyCancellationBeforeStartAndDuringHoldAllowsRetry() async throws {
+        let controller = CodeCopyController()
+        let early = try XCTUnwrap(controller.perform(operation: { XCTFail("Cancelled before execution") }))
+        early.cancel()
+        await early.value
+        XCTAssertFalse(controller.copying)
+        XCTAssertFalse(controller.copied)
+        var hold: Task<Void, Never>?
+        await withCheckedContinuation { ready in
+            hold = controller.perform(operation: {}, announce: { _ in ready.resume() }, holdDuration: .seconds(60))
+        }
+        XCTAssertTrue(controller.copied)
+        hold?.cancel()
+        await hold?.value
+        XCTAssertFalse(controller.copying)
+        XCTAssertFalse(controller.copied)
+        XCTAssertNil(controller.failure)
+        let retry = try XCTUnwrap(controller.perform(operation: {}, announce: { _ in }, holdDuration: .zero))
+        await retry.value
+        XCTAssertEqual(controller.successTrigger, 2)
     }
 }

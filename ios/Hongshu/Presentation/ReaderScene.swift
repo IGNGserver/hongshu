@@ -174,6 +174,8 @@ final class ThreadState {
     }
 
     func jumpToLatest() {
+        if lookupFailed { focusID = nil }
+        lookupFailed = false
         anchor = rows.items.first?.id
         newMessages = false
     }
@@ -193,6 +195,7 @@ final class ThreadState {
         cancelLoading()
         rows.clear()
         filter = MessageQuery()
+        anchor = nil
         focusedMessage = nil
         lookupFailed = false
         focusID = nil
@@ -206,7 +209,7 @@ final class ThreadState {
         lookupFailed = false
         resolvingFocus = false
         initialFocusLoad = false
-        anchor = rows.items.first?.id
+        jumpToLatest()
     }
 
     func cancelLoading() {
@@ -329,45 +332,59 @@ final class ThreadState {
         let last = rows.items.first
         let wasCached = rows.cached
         let reading = anchor == last?.id ? nil : anchor
-        await rows.load(expected, from: store, preserving: reading)
-        guard !Task.isCancelled, reloadGeneration == token, scope.effective == expected,
-              rows.displayed == expected, rows.error == nil else { return }
-        insertedAtBottom = nil
-        if let focusID, !rows.items.contains(where: { $0.id == focusID }) {
+        // Once the selection has appeared in the list it only highlights a row.
+        // Retry an unavailable target while the user is still at the fallback tail.
+        let needsNavigation = firstLoad || focusedMessage != nil || (lookupFailed && reading == nil)
+        let pendingFocus = needsNavigation ? focusID : nil
+        var hit: Message?
+        await rows.load(expected, from: store, preserving: reading) { candidate in
+            guard let pendingFocus, focusID == pendingFocus,
+                  !candidate.items.contains(where: { $0.id == pendingFocus }) else { return }
             resolvingFocus = true
             startIndicatorTimerIfNeeded(for: expected, clock: clock)
-            // A hit on an old search page can be far behind the current tail.
-            // Never pretend that the intervening context was already fetched.
-            let hit = try? await store.lookup(id: focusID, sender: sender)
-            guard !Task.isCancelled, reloadGeneration == token, scope.effective == expected,
-                  self.focusID == focusID else { return }
-            focusedMessage = hit.flatMap {
-                expected.permitsFocus($0, id: focusID, aiEnabled: store.showsAIResults) ? $0 : nil
-            }
-            lookupFailed = focusedMessage == nil
-        } else {
-            focusedMessage = nil
-            lookupFailed = false
+            hit = try? await store.lookup(id: pendingFocus, sender: sender)
         }
+        guard !Task.isCancelled, reloadGeneration == token, scope.effective == expected,
+              rows.displayed == expected, rows.error == nil else { return }
+
+        insertedAtBottom = nil
         let latest = rows.items.first
+        let liveAnchor = anchor
+        let following = liveAnchor == last?.id
+        let navigating = firstLoad || liveAnchor == nil || (lookupFailed && following)
+        focusedMessage = nil
+        lookupFailed = false
+        if navigating, let pendingFocus, pendingFocus == focusID {
+            if rows.items.contains(where: { $0.id == pendingFocus }) {
+                anchor = pendingFocus
+                newMessages = false
+                return
+            }
+            if let hit, expected.permitsFocus(hit, id: pendingFocus, aiEnabled: store.showsAIResults) {
+                focusedMessage = hit
+                anchor = nil
+                newMessages = false
+                return
+            }
+            lookupFailed = true
+        }
         let arrived: Bool
         if let latest, let last, !firstLoad, !wasCached, !rows.cached, !latest.historical {
             arrived = (latest.timestamp, latest.id) > (last.timestamp, last.id)
         } else {
             arrived = false
         }
-        // Recheck the live anchor after the request. The reader may have scrolled during I/O.
-        if firstLoad, let focusID, rows.items.contains(where: { $0.id == focusID }) {
-            anchor = focusID
+        if firstLoad || last == nil || following || latest == nil || lookupFailed {
+            anchor = latest?.id
             newMessages = false
-        } else if firstLoad, focusedMessage != nil {
-            // Do not scroll to the latest tail while presenting an off-page hit.
-            newMessages = false
-        } else if focusedMessage == nil, firstLoad || last == nil || anchor == last?.id {
-            jumpToLatest()
             if arrived { insertedAtBottom = latest?.id }
-        } else if arrived {
-            newMessages = true
+        } else {
+            // If even the extra page could not retain the anchor, land at
+            // the oldest available row rather than leaving a dangling ID.
+            if let liveAnchor, !rows.items.contains(where: { $0.id == liveAnchor }) {
+                anchor = rows.items.last?.id
+            }
+            if arrived { newMessages = true }
         }
     }
 }
@@ -774,8 +791,8 @@ final class ReaderScene {
         resolvePeer(sender: sender, alias: alias, store: store).title
     }
 
-    func nextCodeExpiryDelayMilliseconds(from current: Int64, suggestion: Message?) -> Int64 {
-        var candidates: [Int64] = []
+    func nextCodeExpiry(after current: Int64, suggestion: Message?) -> Int64? {
+        var nearest: Int64?
         let pools: [[Message]] = [
             inbox.rows.items,
             codes.rows.items,
@@ -785,10 +802,9 @@ final class ReaderScene {
         ]
         for group in pools {
             for message in group where message.containsCode && message.analysis.expiresAt > current {
-                candidates.append(message.analysis.expiresAt)
+                nearest = min(nearest ?? .max, message.analysis.expiresAt)
             }
         }
-        guard let nearest = candidates.min() else { return 10_000 }
-        return min(10_000, max(50, nearest - current))
+        return nearest
     }
 }

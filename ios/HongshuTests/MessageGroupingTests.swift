@@ -277,4 +277,33 @@ final class MessageGroupingTests: XCTestCase {
         XCTAssertTrue(unlabeledTwo.hasSuffix("· 0101"), "Unexpected label: \(unlabeledTwo)")
         XCTAssertNotEqual(unlabeledOne, unlabeledTwo)
     }
+
+    func testShortLinesCompareFinalNamesWithinScopeAndBreakTiesStably() {
+        let lines = [
+            SIM(deviceID: "A", phone: "+12025550101", label: "Corporate Mobile 1001", subscriptionID: 1),
+            SIM(deviceID: "A", phone: "+13035550101", label: "Corporate Mobile 2001", subscriptionID: 2),
+            SIM(deviceID: "A", phone: "+14045550101", label: "Main", subscriptionID: 3),
+            SIM(deviceID: "A", phone: "+15055550101", label: "Main", subscriptionID: 4),
+            SIM(deviceID: "A", phone: "+16065550101", label: "", subscriptionID: 5),
+            SIM(deviceID: "A", phone: "+17075550101", label: "  ", subscriptionID: 6),
+            SIM(deviceID: "A", phone: "+18085550101", label: "Main · 0101", subscriptionID: 7),
+            SIM(deviceID: "A", phone: "+19095550101", label: "👨‍👩‍👧‍👦长线路名称相同相同相同相同甲相同相同相同", subscriptionID: 8),
+            SIM(deviceID: "A", phone: "+19195550101", label: "👨‍👩‍👧‍👦长线路名称相同相同相同相同乙相同相同相同", subscriptionID: 9)
+        ]
+        func names(_ sims: [SIM]) -> [String] {
+            lines.map {
+                SourceFormatting.shortLine(deviceID: "A", receiver: $0.phone, devices: [], sims: sims,
+                                           activeFilter: MessageQuery(device: "A"))
+            }
+        }
+        let rendered = names(lines)
+        XCTAssertTrue(rendered[0].hasSuffix("1001"))
+        XCTAssertTrue(rendered[1].hasSuffix("2001"))
+        XCTAssertTrue(rendered[2...6].allSatisfy { $0.contains("0101") })
+        XCTAssertTrue(rendered.allSatisfy { $0.count <= 20 })
+        XCTAssertEqual(Set(rendered).count, lines.count)
+        XCTAssertEqual(rendered, names(lines.reversed()))
+        let other = SIM(deviceID: "B", phone: "+10000000000", label: "Main", subscriptionID: 1)
+        XCTAssertEqual(rendered, names(lines + [other]))
+    }
 }
