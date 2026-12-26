@@ -132,6 +132,7 @@ struct MessageFilterMenu: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityEnabled) private var accessibilityEnabled
     @Bindable var browser: BrowserState
     let compact: Bool
 
@@ -185,14 +186,24 @@ struct MessageFilterMenu: View {
 
     @ViewBuilder
     private func categoryOption(for group: MessageGroup, count: Int64?) -> some View {
-        let item = Label(group.menuTitle, systemImage: group.menuSymbol)
-            .accessibilityIdentifier("filters.category.\(group.countKey)")
+        let title = group.menuTitle
+        let identifier = "filters.category.\(group.countKey)"
         if let count {
-            // The native menu forwards the picker label but drops accessibilityValue.
-            item.badge(Text(verbatim: BrowserState.formatMenuCount(count)))
-                .accessibilityLabel(Text(verbatim: BrowserState.menuAccessibilityLabel(group.menuTitle, count: count)))
+            let exact = BrowserState.menuAccessibilityLabel(title, count: count)
+            if #available(iOS 27, *), accessibilityEnabled {
+                // The system menu can discard both accessibility attachments
+                // on an inline Picker. Its native title always reaches the user.
+                Label(exact, systemImage: group.menuSymbol)
+                    .accessibilityIdentifier(identifier)
+            } else {
+                Label(title, systemImage: group.menuSymbol)
+                    .badge(Text(verbatim: BrowserState.formatMenuCount(count)))
+                    .accessibilityLabel(Text(verbatim: exact))
+                    .accessibilityIdentifier(identifier)
+            }
         } else {
-            item
+            Label(title, systemImage: group.menuSymbol)
+                .accessibilityIdentifier(identifier)
         }
     }
 
