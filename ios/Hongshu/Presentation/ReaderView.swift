@@ -20,6 +20,19 @@ struct ReaderView: View {
     }
 }
 
+struct ExpiryClockKey: Equatable {
+    let active: Bool
+    let revision: Int
+    let deadline: Int64?
+
+    @MainActor
+    init(scene: ReaderScene, active: Bool, revision: Int, suggestion: Message?) {
+        self.active = active
+        self.revision = revision
+        deadline = scene.nextCodeExpiry(after: scene.now, suggestion: suggestion)
+    }
+}
+
 private struct Workspace: View {
     @Environment(ReaderStore.self) private var store
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -76,13 +89,22 @@ private struct Workspace: View {
             compactColumn = visible ? .detail : .content
         }
         .onDisappear { store.showing(nil, sceneID: scene.id) }
-        .task(id: phase) {
+        .task(id: ExpiryClockKey(
+            scene: scene, active: phase == .active, revision: store.revision, suggestion: store.suggestion
+        )) {
             guard phase == .active else { return }
-            // One clock for the whole visible scene. Copy rechecks the exact
-            // expiry and current classification before touching the pasteboard.
+            // One clock for the whole visible scene, waking early for the nearest
+            // visible code deadline and rescheduling whenever new messages arrive.
             while !Task.isCancelled {
-                scene.now = store.now
-                try? await Task.sleep(for: .seconds(10))
+                let current = store.now
+                scene.now = current
+                let deadline = scene.nextCodeExpiry(after: current, suggestion: store.suggestion)
+                let delay = min(10_000, deadline.map { $0 - current } ?? 10_000)
+                do {
+                    try await Task.sleep(for: .milliseconds(delay))
+                } catch {
+                    return
+                }
             }
         }
     }
@@ -180,7 +202,7 @@ private struct ReaderSidebar: View {
             Section("Category") {
                 SidebarCategories()
             }
-            Section { SettingsButton() }
+            Section { SettingsButton(registerShortcut: false) }
         }
         .listStyle(.sidebar)
         .navigationTitle("Hongshu")
@@ -189,10 +211,15 @@ private struct ReaderSidebar: View {
 
 struct SettingsButton: View {
     @Environment(ReaderScene.self) private var scene
+    var registerShortcut = true
 
     var body: some View {
-        Button("Settings", systemImage: "gearshape") { scene.settingsPresented = true }
+        let button = Button("Settings", systemImage: "gearshape") { scene.settingsPresented = true }
             .accessibilityIdentifier("settings.open")
-            .keyboardShortcut(",")
+        if registerShortcut {
+            button.keyboardShortcut(",")
+        } else {
+            button
+        }
     }
 }

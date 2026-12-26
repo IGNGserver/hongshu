@@ -3,24 +3,21 @@ import SwiftUI
 struct ThreadHeader: View {
     @Environment(ReaderStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
-    let title: String
+    let peer: ResolvedPeer
     let sender: String
     let latest: Message?
+    var focused: Message? = nil
     @State private var showingInfo = false
 
     var body: some View {
         Button { showingInfo = true } label: {
-            HStack(spacing: 6) {
-                if !typeSize.isAccessibilitySize { SenderAvatar(title: title, compact: true) }
-                VStack(spacing: 0) {
-                    Text(verbatim: title).font(.headline)
-                    if let latest, !typeSize.isAccessibilitySize, store.sims.count > 1 {
-                        Text(verbatim: store.lineName(latest.receiver, on: latest.deviceID))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+            HStack(spacing: 8) {
+                if !typeSize.isAccessibilitySize {
+                    SenderAvatar(title: peer.title, kind: peer.kind, compact: true)
                 }
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                Text(verbatim: peer.title)
+                    .font(.headline)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             }
         }
         .buttonStyle(.plain)
@@ -29,14 +26,27 @@ struct ThreadHeader: View {
         .popover(isPresented: $showingInfo) {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignMetrics.spacing12) {
-                    Text(verbatim: title).font(.headline)
-                    if title != sender { Text(verbatim: sender) }
-                    if let latest {
-                        Divider()
-                        Label(store.sourceLabel(latest), systemImage: "simcard")
-                        Text(latest.receivedDate.formatted(date: .long, time: .standard))
+                    Text(verbatim: peer.title).font(.headline)
+                    if peer.title != sender {
+                        Text(verbatim: sender)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        if latest.historical { Label("Imported history", systemImage: "clock.arrow.circlepath") }
+                    }
+                    if let focused {
+                        Divider()
+                        Text("Selected message")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        sourceSummary(for: focused)
+                    }
+                    if let latest, latest.id != focused?.id {
+                        Divider()
+                        if focused != nil {
+                            Text("Latest message")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        sourceSummary(for: latest)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,6 +57,16 @@ struct ThreadHeader: View {
             .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationCompactAdaptation(.sheet)
+        }
+    }
+
+    @ViewBuilder
+    private func sourceSummary(for message: Message) -> some View {
+        Label(store.sourceLabel(message), systemImage: "simcard")
+        Text(message.receivedDate.formatted(date: .long, time: .standard))
+            .foregroundStyle(.secondary)
+        if message.historical {
+            Label("Imported history", systemImage: "clock.arrow.circlepath")
         }
     }
 }

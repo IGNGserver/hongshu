@@ -27,6 +27,32 @@ enum MessageGroup: String {
         case .pending: String(localized: "Pending")
         }
     }
+
+    var menuTitle: String {
+        switch self {
+        case .all: String(localized: "All")
+        case .otp: String(localized: "Codes")
+        case .other: String(localized: "Other")
+        case .personal: String(localized: "Personal")
+        case .notification: String(localized: "Notifications")
+        case .promotion: String(localized: "Promotions")
+        case .spam: String(localized: "Spam")
+        case .pending: String(localized: "Pending")
+        }
+    }
+
+    var menuSymbol: String {
+        switch self {
+        case .all: "tray"
+        case .otp: "number.square"
+        case .other: "text.bubble"
+        case .personal: "person.2"
+        case .notification: "bell"
+        case .promotion: "megaphone"
+        case .spam: "exclamationmark.octagon"
+        case .pending: "clock"
+        }
+    }
 }
 
 struct CountRequest: Equatable {
@@ -43,7 +69,39 @@ extension BrowserState {
         return CountRequest(identity: identity, revision: revision, query: query)
     }
 
-    func loadTotals(for request: CountRequest?, from store: ReaderStore) async {
+    func menuBadgeCount(
+        for group: MessageGroup,
+        identity: UUID,
+        revision: Int,
+        online: Bool,
+        activeDestination: Bool = true
+    ) -> Int64? {
+        guard activeDestination,
+              let expected = countRequest(identity: identity, revision: revision, online: online),
+              expected == totalsKey,
+              let count = totals[group.countKey], count >= 0
+        else {
+            return nil
+        }
+        return count
+    }
+
+    static func formatMenuCount(_ count: Int64) -> String {
+        if count >= 100_000 {
+            return count.formatted(.number.notation(.compactName))
+        }
+        return count.formatted()
+    }
+
+    static func menuAccessibilityLabel(_ title: String, count: Int64, bundle: Bundle = .main) -> String {
+        String(localized: "\(title), messages: \(count.formatted())", bundle: bundle)
+    }
+
+    func loadTotals(
+        for request: CountRequest?,
+        from store: ReaderStore,
+        isStillActive: () -> Bool
+    ) async {
         guard let request else {
             totalsKey = nil
             totals = [:]
@@ -56,7 +114,11 @@ extension BrowserState {
             try await Task.sleep(for: .milliseconds(300))
             let result = try await store.counts(request.query)
             guard !Task.isCancelled,
-                  countRequest(identity: store.identity, revision: store.revision, online: store.online) == request
+                  countRequest(
+                      identity: store.identity,
+                      revision: store.revision,
+                      online: store.online && isStillActive()
+                  ) == request
             else { return }
             totals = result
             totalsKey = request
@@ -69,11 +131,24 @@ extension BrowserState {
 struct MessageFilterMenu: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityEnabled) private var accessibilityEnabled
     @Bindable var browser: BrowserState
     let compact: Bool
 
     private var editing: Binding<Bool> {
         Binding(get: { browser.senderDraft != nil }, set: { if !$0 { browser.senderDraft = nil } })
+    }
+
+    private var isCompactRoot: Bool {
+        compact && !browser.isCodes
+    }
+
+    private var selectedGroup: Binding<MessageGroup> {
+        Binding(
+            get: { MessageGroup(rawValue: browser.scope.query.group) ?? .all },
+            set: { browser.chooseGroup($0) }
+        )
     }
 
     var body: some View {
@@ -91,68 +166,115 @@ struct MessageFilterMenu: View {
         }
     }
 
-    private func categoryTitle(_ group: MessageGroup) -> String {
-        let title = group == .otp ? String(localized: "Filter code messages") : group.title
-        guard let request = browser.countRequest(identity: store.identity, revision: store.revision, online: store.online),
-              request == browser.totalsKey, let count = browser.totals[group.countKey] else { return title }
-        return String(localized: "\(title) · Total messages: \(count)")
+    private var categoryPicker: some View {
+        Picker("Category", selection: selectedGroup) {
+            ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
+                let count = browser.menuBadgeCount(
+                    for: group,
+                    identity: store.identity,
+                    revision: store.revision,
+                    online: store.online && phase == .active,
+                    activeDestination: scene.destination == browser.destination
+                )
+                categoryOption(for: group, count: count)
+                    .tag(group)
+            }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
     }
 
-    private var categoryItems: some View {
-        ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
-            let selected = browser.scope.query.group == group.rawValue
-            Button(categoryTitle(group), systemImage: selected ? "checkmark" : "tag") {
-                browser.chooseGroup(group)
+    @ViewBuilder
+    private func categoryOption(for group: MessageGroup, count: Int64?) -> some View {
+        let title = group.menuTitle
+        let identifier = "filters.category.\(group.countKey)"
+        if let count {
+            let exact = BrowserState.menuAccessibilityLabel(title, count: count)
+            if #available(iOS 27, *), accessibilityEnabled {
+                // The system menu can discard both accessibility attachments
+                // on an inline Picker. Its native title always reaches the user.
+                Label(exact, systemImage: group.menuSymbol)
+                    .accessibilityIdentifier(identifier)
+            } else {
+                Label(title, systemImage: group.menuSymbol)
+                    .badge(Text(verbatim: BrowserState.formatMenuCount(count)))
+                    .accessibilityLabel(Text(verbatim: exact))
+                    .accessibilityIdentifier(identifier)
             }
-            .accessibilityIdentifier("filters.category.\(group.countKey)")
+        } else {
+            Label(title, systemImage: group.menuSymbol)
+                .accessibilityIdentifier(identifier)
         }
     }
 
     private var menu: some View {
         Menu {
-            Section("Shortcuts") {
-                Button("All conversations", systemImage: ReaderDestination.conversations.symbol) { scene.showInbox() }
-                    .accessibilityIdentifier("destination.conversations")
-                if !browser.isCodes {
-                    Button("Codes", systemImage: ReaderDestination.codes.symbol) { scene.navigate(to: .codes) }
-                        .accessibilityIdentifier("destination.codes")
-                }
-            }
-            Menu("SIM cards", systemImage: "simcard") {
-                Button("All lines") { browser.chooseSource("") }
-                ForEach(store.sourceDevices) { device in
-                    Menu(device.name) {
-                        SourceChoices(browser: browser, device: device)
-                    }
-                }
-            }
-            .accessibilityIdentifier("filters.lines")
             if !browser.isCodes {
                 if store.me?.aiEnabled == true {
-                    Menu("Category", systemImage: "tag") {
-                        categoryItems
+                    Menu("Category", systemImage: "square.grid.2x2") {
+                        categoryPicker
                     }
                     .accessibilityIdentifier("filters.categories")
                 } else {
-                    // The three standard choices fit in the primary menu.
-                    Section("Category") {
-                        categoryItems
+                    Section {
+                        categoryPicker
                     }
                 }
             }
-            Button("Exact sender…", systemImage: "person") {
-                browser.senderDraft = browser.scope.query.sender
-            }
-            .accessibilityIdentifier("filters.editSender")
-            if browser.hasFilters {
-                Button("Clear filters", systemImage: "xmark.circle") { browser.clearFilters() }
+            Section {
+                Menu("Lines", systemImage: "simcard") {
+                    let allLinesSelected = browser.scope.query.device.isEmpty && browser.scope.query.sim.isEmpty
+                    Button {
+                        browser.chooseSource("")
+                    } label: {
+                        Label("All lines", systemImage: allLinesSelected ? "checkmark" : "simcard.2")
+                    }
+                    .accessibilityAddTraits(allLinesSelected ? .isSelected : [])
+                    ForEach(store.sourceDevices) { device in
+                        Menu(device.name) {
+                            SourceChoices(browser: browser, device: device)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("filters.lines")
+
+                Button("Sender…", systemImage: "person") {
+                    browser.senderDraft = browser.scope.query.sender
+                }
+                .accessibilityIdentifier("filters.editSender")
+
+                if browser.hasFilters {
+                    Button("Clear filters", systemImage: "xmark.circle") {
+                        browser.clearFilters()
+                    }
                     .accessibilityIdentifier("filters.clear")
+                }
             }
         } label: {
-            Label("Filter messages", systemImage: browser.hasFilters
-                  ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            triggerLabel
         }
+        .accessibilityLabel("Filter messages")
+        .accessibilityValue(browser.hasFilters ? Text("Filters active") : Text(""))
         .accessibilityIdentifier("filters.open")
+    }
+
+    @ViewBuilder
+    private var triggerLabel: some View {
+        if isCompactRoot {
+            if browser.hasFilters {
+                Label("Filter", systemImage: "line.3.horizontal.decrease.circle.fill")
+                    .labelStyle(.titleAndIcon)
+            } else {
+                Text("Filter")
+            }
+        } else {
+            Label(
+                "Filter messages",
+                systemImage: browser.hasFilters
+                    ? "line.3.horizontal.decrease.circle.fill"
+                    : "line.3.horizontal.decrease.circle"
+            )
+        }
     }
 }
 
@@ -190,7 +312,7 @@ struct SidebarCategories: View {
     var body: some View {
         ForEach(MessageGroup.allowed(ai: store.me?.aiEnabled == true), id: \.self) { group in
             let selected = scene.destination == .conversations && scene.inbox.scope.query.group == group.rawValue
-            Button(group.categoryTitle, systemImage: selected ? "checkmark" : "tag") {
+            Button(group.categoryTitle, systemImage: selected ? "checkmark" : group.menuSymbol) {
                 scene.destination = .conversations
                 scene.inbox.chooseGroup(group)
             }
@@ -297,7 +419,7 @@ struct ScopeLabel: View {
                 Label(query.sender, systemImage: "person")
             }
             if !query.group.isEmpty, let group = MessageGroup(rawValue: query.group) {
-                Label(group.title, systemImage: "tag")
+                Label(group.title, systemImage: group.menuSymbol)
             }
             if !query.q.isEmpty {
                 Label(query.q, systemImage: "magnifyingglass")

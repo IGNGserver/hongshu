@@ -163,12 +163,14 @@ struct SecretField<Field: Hashable>: View {
     @State private var revealed = false
 
     var body: some View {
+        let visiblePlaintext = revealed && phase == .active
         HStack(spacing: 8) {
             Group {
-                if revealed {
+                if visiblePlaintext {
                     TextField(title, text: $text)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .privacySensitive()
                 } else {
                     SecureField(title, text: $text)
                 }
@@ -181,6 +183,7 @@ struct SecretField<Field: Hashable>: View {
             .modifier(OptionalAccessibilityIdentifier(id: accessibilityIdentifier))
 
             Button {
+                guard phase == .active else { return }
                 let editing = focus.wrappedValue == field
                 revealed.toggle()
                 if editing {
@@ -189,13 +192,13 @@ struct SecretField<Field: Hashable>: View {
                     }
                 }
             } label: {
-                Image(systemName: revealed ? "eye.slash" : "eye")
+                Image(systemName: visiblePlaintext ? "eye.slash" : "eye")
                     .foregroundStyle(.secondary)
                     .frame(minWidth: DesignMetrics.minimumHitSize, minHeight: DesignMetrics.minimumHitSize)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(revealed ? Text("Hide password") : Text("Show password"))
+            .accessibilityLabel(visiblePlaintext ? Text("Hide password") : Text("Show password"))
         }
         .onChange(of: phase) {
             if phase != .active { revealed = false }
@@ -263,6 +266,9 @@ struct DesignExperienceControls: View {
 
 extension EnvironmentValues {
     @Entry var readerReduceMotion = false
+    #if DEBUG
+    @Entry var feedbackObserver: ((DesignFeedback) -> Void)?
+    #endif
 }
 
 private struct DesignEnvironmentModifier: ViewModifier {
@@ -292,6 +298,9 @@ private struct DesignEnvironmentModifier: ViewModifier {
 }
 
 private struct DesignHapticModifier<T: Equatable>: ViewModifier {
+    #if DEBUG
+    @Environment(\.feedbackObserver) private var observer
+    #endif
     let kind: DesignFeedback
     let trigger: T
     @AppStorage("design.haptics") private var hapticsRaw = DesignHaptics.standard.rawValue
@@ -312,7 +321,11 @@ private struct DesignHapticModifier<T: Equatable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sensoryFeedback(trigger: trigger) { _, _ in
-            mode == .off ? nil : feedback
+            guard mode != .off else { return nil }
+            #if DEBUG
+            observer?(kind)
+            #endif
+            return feedback
         }
     }
 }

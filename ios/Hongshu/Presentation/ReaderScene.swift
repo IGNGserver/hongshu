@@ -158,13 +158,22 @@ final class ThreadState {
     var anchor: Int64?
     var newMessages = false
     private(set) var insertedAtBottom: Int64?
+    private(set) var pendingScope: SearchScope?
+    private(set) var resolvingFocus = false
+    private(set) var initialFocusLoad = false
+    private(set) var indicatorVisible = false
+    @ObservationIgnored private var indicatorTask: Task<Void, Never>?
+    @ObservationIgnored private var reloadGeneration = UUID()
+    private let loader = QueryLoader()
 
     var canJump: Bool {
-        guard focusedMessage == nil, let latest = rows.items.first else { return false }
+        guard focusedMessage == nil, !resolvingFocus, let latest = rows.items.first else { return false }
         return newMessages || (anchor != nil && anchor != latest.id)
     }
 
     func jumpToLatest() {
+        if lookupFailed { focusID = nil }
+        lookupFailed = false
         anchor = rows.items.first?.id
         newMessages = false
     }
@@ -181,8 +190,15 @@ final class ThreadState {
     var fullThread: Bool { scope.query == MessageQuery(sender: sender) }
 
     func showFullThread() {
+        let fallbackFocus = lookupFailed && anchor == rows.items.first?.id ? focusID : nil
+        let target = focusedMessage?.id ?? fallbackFocus ?? anchor ?? focusID
+        cancelLoading()
         rows.clear()
         filter = MessageQuery()
+        anchor = nil
+        focusedMessage = nil
+        lookupFailed = false
+        focusID = target
         newMessages = false
     }
 
@@ -190,55 +206,175 @@ final class ThreadState {
         focusID = nil
         focusedMessage = nil
         lookupFailed = false
-        anchor = rows.items.first?.id
+        resolvingFocus = false
+        initialFocusLoad = false
+        jumpToLatest()
+    }
+
+    func cancelLoading() {
+        reloadGeneration = UUID()
+        loader.cancel()
+        indicatorTask?.cancel()
+        indicatorTask = nil
+        indicatorVisible = false
+        pendingScope = nil
+        resolvingFocus = false
+        initialFocusLoad = false
+        rows.cancel(for: scope.effective)
+    }
+
+    private func startIndicatorTimerIfNeeded(for target: SearchScope, clock: any ReaderClock) {
+        pendingScope = target
+        guard !indicatorVisible, indicatorTask == nil else { return }
+        let expected = target
+        indicatorTask = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.indicatorTask = nil } }
+            do {
+                try await clock.sleep(milliseconds: ReaderLoadTiming.indicatorDelayMilliseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, self.pendingScope == expected else { return }
+            self.indicatorVisible = true
+        }
+    }
+
+    private func clearIndicator() {
+        indicatorTask?.cancel()
+        indicatorTask = nil
+        indicatorVisible = false
+        pendingScope = nil
     }
 
     var readBoundary: Message? {
         guard fullThread, rows.displayed == scope, rows.error == nil, focusedMessage == nil,
-            !lookupFailed, let anchor, anchor > 0
+            !resolvingFocus, !lookupFailed, let anchor, anchor > 0
         else { return nil }
         return rows.items.first { $0.id == anchor && $0.sender == sender }
     }
 
-    func reload(from store: any ReaderPageSource) async {
-        let expected = scope
+    func runQuery(revision: Int, retry: Int, active: Bool, from store: any ReaderPageSource,
+                  clock: any ReaderClock = ContinuousReaderClock()) async {
+        guard active else {
+            cancelLoading()
+            return
+        }
+        let target = scope.effective
+        let key = QueryExecutionKey(scope: target, revision: revision, retry: retry)
+        if loader.completedKey == key, rows.displayed == target, rows.error == nil, !resolvingFocus { return }
+        await executeReload(key: key, force: false, from: store, clock: clock)
+    }
+
+    func pullToRefresh(
+        refreshHub: () async -> Void,
+        currentRevision: () -> Int,
+        retry: Int,
+        from store: any ReaderPageSource,
+        clock: any ReaderClock = ContinuousReaderClock()
+    ) async {
+        let attemptBeforeWait = loader.attemptID
+        let before = currentRevision()
+        await refreshHub()
+        guard !Task.isCancelled else { return }
+        let after = currentRevision()
+        let key = QueryExecutionKey(scope: scope.effective, revision: after, retry: retry)
+        await executeReload(key: key, force: after == before, since: attemptBeforeWait,
+                          from: store, clock: clock)
+    }
+
+    private func executeReload(key: QueryExecutionKey, force: Bool, since attemptBeforeWait: UUID? = nil,
+                               from store: any ReaderPageSource, clock: any ReaderClock) async {
+        if !force, loader.completedKey == key, rows.displayed == key.scope, rows.error == nil, !resolvingFocus {
+            return
+        }
+        await loader.run(key, since: attemptBeforeWait) {
+            await self.reload(from: store, clock: clock)
+        }
+    }
+
+    @discardableResult
+    func reload(from store: any ReaderPageSource, clock: any ReaderClock = ContinuousReaderClock()) async -> Bool {
+        let token = UUID()
+        reloadGeneration = token
+        let expected = scope.effective
         let firstLoad = rows.displayed != expected
+        let needsFocusCheck = focusID != nil
+        initialFocusLoad = firstLoad && needsFocusCheck
+        if firstLoad {
+            startIndicatorTimerIfNeeded(for: expected, clock: clock)
+            if needsFocusCheck { resolvingFocus = true }
+        }
+        defer {
+            if reloadGeneration == token {
+                resolvingFocus = false
+                initialFocusLoad = false
+                if rows.displayed == expected || rows.errorScope == expected {
+                    clearIndicator()
+                }
+            }
+        }
+
         let last = rows.items.first
         let wasCached = rows.cached
         let reading = anchor == last?.id ? nil : anchor
-        await rows.load(expected, from: store, preserving: reading)
-        guard !Task.isCancelled, scope == expected, rows.displayed == expected, rows.error == nil else { return }
-        insertedAtBottom = nil
-        if let focusID, !rows.items.contains(where: { $0.id == focusID }) {
-            // A hit on an old search page can be far behind the current tail.
-            // Never pretend that the intervening context was already fetched.
-            let hit = try? await store.lookup(id: focusID, sender: sender)
-            guard !Task.isCancelled, scope == expected, self.focusID == focusID else { return }
-            focusedMessage = hit.flatMap {
-                expected.permitsFocus($0, id: focusID, aiEnabled: store.showsAIResults) ? $0 : nil
-            }
-            lookupFailed = focusedMessage == nil
-        } else {
-            focusedMessage = nil
-            lookupFailed = false
+        // Once the selection has appeared in the list it only highlights a row.
+        // Retry an unavailable target while the user is still at the fallback tail.
+        let needsNavigation = firstLoad || focusedMessage != nil || (lookupFailed && reading == nil)
+        let pendingFocus = needsNavigation ? focusID : nil
+        var hit: Message?
+        let committed = await rows.load(expected, from: store, preserving: {
+            // The user can scroll while the page is in flight.
+            anchor == last?.id ? nil : anchor
+        }) { candidate in
+            guard let pendingFocus, focusID == pendingFocus,
+                  !candidate.items.contains(where: { $0.id == pendingFocus }) else { return }
+            resolvingFocus = true
+            startIndicatorTimerIfNeeded(for: expected, clock: clock)
+            hit = try await store.lookup(id: pendingFocus, sender: sender)
         }
+        guard committed, !Task.isCancelled, reloadGeneration == token,
+              scope.effective == expected else { return false }
+
+        insertedAtBottom = nil
         let latest = rows.items.first
+        let liveAnchor = anchor
+        let following = liveAnchor == last?.id
+        let navigating = firstLoad || liveAnchor == nil || (lookupFailed && following)
+        focusedMessage = nil
+        lookupFailed = false
+        if navigating, let pendingFocus, pendingFocus == focusID {
+            if rows.items.contains(where: { $0.id == pendingFocus }) {
+                anchor = pendingFocus
+                newMessages = false
+                return true
+            }
+            if let hit, expected.permitsFocus(hit, id: pendingFocus, aiEnabled: store.showsAIResults) {
+                focusedMessage = hit
+                anchor = nil
+                newMessages = false
+                return true
+            }
+            lookupFailed = true
+        }
         let arrived: Bool
         if let latest, let last, !firstLoad, !wasCached, !rows.cached, !latest.historical {
             arrived = (latest.timestamp, latest.id) > (last.timestamp, last.id)
         } else {
             arrived = false
         }
-        // Recheck the live anchor after the request. The reader may have scrolled during I/O.
-        if firstLoad, let focusID, rows.items.contains(where: { $0.id == focusID }) {
-            anchor = focusID
+        if firstLoad || last == nil || following || latest == nil || lookupFailed {
+            anchor = latest?.id
             newMessages = false
-        } else if firstLoad || last == nil || anchor == last?.id {
-            jumpToLatest()
-            if arrived && focusedMessage == nil { insertedAtBottom = latest?.id }
-        } else if arrived {
-            newMessages = true
+            if arrived { insertedAtBottom = latest?.id }
+        } else {
+            // If even the extra page could not retain the anchor, land at
+            // the oldest available row rather than leaving a dangling ID.
+            if let liveAnchor, !rows.items.contains(where: { $0.id == liveAnchor }) {
+                anchor = rows.items.last?.id
+            }
+            if arrived { newMessages = true }
         }
+        return true
     }
 }
 
@@ -249,7 +385,14 @@ final class BrowserState {
     var scope: SearchScope {
         didSet {
             guard oldValue != scope else { return }
-            rows.cancel()
+            let target = scope.effective
+            loader.cancel()
+            rows.cancel(for: target)
+            if rows.displayed == target {
+                clearIndicator()
+            } else {
+                pendingScope = target
+            }
             thread = nil
             anchor = nil
             highlightedID = nil
@@ -265,6 +408,10 @@ final class BrowserState {
     private(set) var categoryRemoved = false
     var totals: [String: Int64] = [:]
     var totalsKey: CountRequest?
+    private(set) var pendingScope: SearchScope?
+    private(set) var indicatorVisible = false
+    @ObservationIgnored private var indicatorTask: Task<Void, Never>?
+    private let loader = QueryLoader()
 
     var pickingContact = false
     var invalidNumber = false
@@ -273,6 +420,7 @@ final class BrowserState {
     init(_ destination: ReaderDestination) {
         self.destination = destination
         self.scope = Self.initial(destination)
+        self.pendingScope = self.scope.effective
     }
 
     static func initial(_ destination: ReaderDestination) -> SearchScope {
@@ -287,6 +435,118 @@ final class BrowserState {
         var query = scope.query
         if isCodes { query.group = "" }
         return query.hasFilters
+    }
+
+    func emptyKind(cached: Bool) -> BrowserEmptyKind {
+        if cached { return .offlineCache }
+        if scope.local != nil { return .noLocalContactMatches }
+        if scope != Self.initial(destination) {
+            return hasFilters ? .noFilterMatches : .noSearchMatches
+        }
+        return isCodes ? .noCodes : .noConversations
+    }
+
+    func cancelLoading() {
+        loader.cancel()
+        indicatorTask?.cancel()
+        indicatorTask = nil
+        indicatorVisible = false
+        if rows.displayed == scope.effective {
+            pendingScope = nil
+        }
+        rows.cancel(for: scope.effective)
+    }
+
+    private func startIndicatorTimerIfNeeded(for target: SearchScope, clock: any ReaderClock) {
+        pendingScope = target
+        guard !indicatorVisible, indicatorTask == nil else { return }
+        indicatorTask = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.indicatorTask = nil } }
+            do {
+                try await clock.sleep(milliseconds: ReaderLoadTiming.indicatorDelayMilliseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, self.pendingScope != nil,
+                  self.rows.displayed != self.scope.effective else { return }
+            self.indicatorVisible = true
+        }
+    }
+
+    private func clearIndicator() {
+        indicatorTask?.cancel()
+        indicatorTask = nil
+        indicatorVisible = false
+        pendingScope = nil
+    }
+
+    func runQuery(revision: Int, retry: Int, active: Bool, from store: any ReaderPageSource,
+                  clock: any ReaderClock = ContinuousReaderClock()) async {
+        guard active else {
+            cancelLoading()
+            return
+        }
+        let requested = scope
+        let target = requested.effective
+        let key = QueryExecutionKey(scope: target, revision: revision, retry: retry)
+        if loader.completedKey == key, rows.displayed == target, rows.error == nil {
+            clearIndicator()
+            return
+        }
+        let attemptBeforeWait = loader.attemptID
+        if rows.displayed != target {
+            startIndicatorTimerIfNeeded(for: target, clock: clock)
+        }
+        if requested.local == nil, requested.query.q != rows.displayed?.query.q, !requested.query.q.isEmpty {
+            do {
+                try await clock.sleep(milliseconds: ReaderLoadTiming.searchDebounceMilliseconds)
+            } catch {
+                return
+            }
+        }
+        guard !Task.isCancelled, requested == scope else { return }
+        await executeLoad(key: key, rawScope: requested, force: false, since: attemptBeforeWait,
+                          from: store, clock: clock)
+    }
+
+    func pullToRefresh(
+        refreshHub: () async -> Void,
+        currentRevision: () -> Int,
+        retry: Int,
+        from store: any ReaderPageSource,
+        clock: any ReaderClock = ContinuousReaderClock()
+    ) async {
+        let attemptBeforeWait = loader.attemptID
+        let before = currentRevision()
+        await refreshHub()
+        guard !Task.isCancelled else { return }
+        let after = currentRevision()
+        let current = scope
+        let key = QueryExecutionKey(scope: current.effective, revision: after, retry: retry)
+        await executeLoad(key: key, rawScope: current, force: after == before, since: attemptBeforeWait,
+                          from: store, clock: clock)
+    }
+
+    private func executeLoad(key: QueryExecutionKey, rawScope: SearchScope, force: Bool,
+                             since attemptBeforeWait: UUID? = nil,
+                             from store: any ReaderPageSource, clock: any ReaderClock) async {
+        if !force, loader.completedKey == key, rows.displayed == key.scope, rows.error == nil {
+            clearIndicator()
+            return
+        }
+        await loader.run(key, since: attemptBeforeWait) {
+            if self.rows.displayed != key.scope {
+                self.startIndicatorTimerIfNeeded(for: key.scope, clock: clock)
+            }
+            return await self.rows.load(rawScope, from: store)
+        } onFinish: {
+            if self.rows.displayed == key.scope || self.rows.errorScope == key.scope {
+                self.clearIndicator()
+            }
+            if rawScope == self.scope, self.rows.groupUnavailable {
+                self.removeUnavailableCategory()
+            }
+        }
     }
 
     func clearFilters() {
@@ -330,8 +590,15 @@ final class BrowserState {
 
     func reset() {
         let initial = Self.initial(destination)
-        if scope != initial { rows.clear() }
+        if scope != initial {
+            rows.clear()
+        }
         scope = initial
+        if rows.displayed == initial.effective {
+            clearIndicator()
+        } else {
+            pendingScope = initial.effective
+        }
         searchPresented = false
         categoryRemoved = false
         senderDraft = nil
@@ -367,6 +634,17 @@ final class BrowserState {
         localNumber = nil
         if scope.local != nil { reset() }
     }
+}
+
+enum SenderIdentityKind: Equatable, Sendable {
+    case knownContact
+    case phoneNumber
+    case serviceID
+}
+
+struct ResolvedPeer: Equatable, Sendable {
+    let title: String
+    let kind: SenderIdentityKind
 }
 
 // Only the kind of screen participates in navigation. All private selection
@@ -466,11 +744,40 @@ final class ReaderScene {
         inbox.scope = next
     }
 
-    func title(for sender: String, alias: String, store: ReaderStore) -> String {
+    func resolvePeer(sender: String, alias: String, store: ReaderStore) -> ResolvedPeer {
         if let number = inbox.localNumber, !number.name.isEmpty, number.matches(sender) {
-            return number.name
+            return ResolvedPeer(title: number.name, kind: .knownContact)
         }
-        if let shared = store.contacts[sender], !shared.isEmpty { return shared }
-        return alias.isEmpty ? sender : alias
+        if let shared = store.contacts[sender]?.trimmingCharacters(in: .whitespacesAndNewlines), !shared.isEmpty {
+            return ResolvedPeer(title: shared, kind: .knownContact)
+        }
+        let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedAlias.isEmpty, trimmedAlias != sender {
+            return ResolvedPeer(title: trimmedAlias, kind: .knownContact)
+        }
+        let stripped = sender.filter { !$0.isWhitespace && !"+()-.".contains($0) }
+        let isPhone = !stripped.isEmpty && stripped.allSatisfy { $0.isASCII && $0.isNumber }
+        return ResolvedPeer(title: sender, kind: isPhone ? .phoneNumber : .serviceID)
+    }
+
+    func title(for sender: String, alias: String, store: ReaderStore) -> String {
+        resolvePeer(sender: sender, alias: alias, store: store).title
+    }
+
+    func nextCodeExpiry(after current: Int64, suggestion: Message?) -> Int64? {
+        var nearest: Int64?
+        let pools: [[Message]] = [
+            inbox.rows.items,
+            codes.rows.items,
+            inbox.thread?.rows.items ?? [],
+            codes.thread?.rows.items ?? [],
+            [inbox.thread?.focusedMessage, codes.thread?.focusedMessage, suggestion].compactMap { $0 }
+        ]
+        for group in pools {
+            for message in group where message.containsCode && message.analysis.expiresAt > current {
+                nearest = min(nearest ?? .max, message.analysis.expiresAt)
+            }
+        }
+        return nearest
     }
 }

@@ -243,11 +243,19 @@ struct UpdateCard: View {
     private var statusRow: some View {
         Text(verbatim: updater.state.isEmpty ? String(localized: "Not checked") : updater.state)
         Spacer(minLength: 8)
-        if updater.loading {
-            ProgressView()
+        ZStack {
+            Text("Check")
+                .hidden()
+                .accessibilityHidden(true)
+            if updater.loading {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Button("Check") {
+                    Task { await updater.check(manual: true) }
+                }
+            }
         }
-        Button("Check") {
-            Task { await updater.check(manual: true) }
-        }
+        .frame(minHeight: 32)
     }
 }

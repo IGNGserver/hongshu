@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Hongshu
 
@@ -170,6 +171,105 @@ final class SyncSessionTests: XCTestCase {
             XCTAssertTrue(platform.notifications.isEmpty)
             XCTAssertEqual(vault.attempts, before)
             XCTAssertTrue(store.locked)
+        }
+    }
+
+    @MainActor
+    func testUnlockedSwitcherTransitionPreservesSessionWithoutFakeLock() async throws {
+        try await withSession { store, _, _, scene in
+            let originalIdentity = store.identity
+            XCTAssertFalse(store.appLock)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.ready)
+
+            // Entering app switcher (.inactive) or background without appLock keeps reader state intact.
+            store.resignActive(scene, background: false)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.ready)
+            XCTAssertTrue(store.signedIn)
+            XCTAssertEqual(store.identity, originalIdentity)
+
+            store.resignActive(scene, background: true)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.ready)
+            XCTAssertTrue(store.signedIn)
+            XCTAssertEqual(store.identity, originalIdentity)
+
+            await store.becameActive(scene)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.signedIn)
+            XCTAssertEqual(store.identity, originalIdentity)
+        }
+    }
+
+    @MainActor
+    func testStoreKeepsLineNeutralBeforeMetadataAndAfterClearingCache() async throws {
+        try await withSession { store, _, _, _ in
+            let item = Sample.message(103, sim: "+12025550000")
+            @MainActor func checkUnknown() {
+                XCTAssertFalse(store.hasMetadata)
+                XCTAssertEqual(store.sourceFormatting(for: [item]).rowPrefix(for: item), "0000")
+                XCTAssertEqual(store.lineName(item.receiver, on: item.deviceID), "0000")
+            }
+            checkUnknown()
+            let cache = try XCTUnwrap(store.session?.cache)
+            let sim = SIM(deviceID: item.deviceID, phone: item.receiver, label: "Home", subscriptionID: 1)
+            try await cache.saveMetadata(MetadataPage(revision: 1, epoch: 7, unchanged: false,
+                                                      devices: [], sims: [sim], contacts: [:]), epoch: 7)
+            store.state = try await cache.state()
+            XCTAssertTrue(store.hasMetadata)
+            XCTAssertTrue(store.lineName(item.receiver, on: item.deviceID).contains("Home"))
+            store.online = true
+            try await store.clearCache()
+            checkUnknown()
+        }
+    }
+
+    @MainActor
+    func testVisibleCodeButtonAndMenuShareOneSuccessFeedbackOwner() async throws {
+        try await withSession { store, _, _, sceneID in
+            let windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: windowScene)
+            defer { window.isHidden = true }
+            let item = Sample.message(103, analysis: Sample.code())
+            let thread = CodeCopyController()
+            let list = CodeCopyController()
+            var requests: [DesignFeedback] = []
+            let content = VStack {
+                MessageBubble(item: item, group: .isolated, selected: false, copyController: thread) {}
+                CodeControls(item: item, controller: list)
+            }
+            .environment(store)
+            .environment(ReaderScene(id: sceneID))
+            .environment(\.feedbackObserver) { requests.append($0) }
+            window.rootViewController = UIHostingController(rootView: content)
+            window.isHidden = false
+            window.layoutIfNeeded()
+            // Button and menu both use the same thread controller, while the
+            // list owns its own feedback even with adaptive button layouts.
+            for (index, controller) in [thread, thread, list].enumerated() {
+                let task = try XCTUnwrap(controller.perform(operation: {}, announce: { _ in }, holdDuration: .zero))
+                await task.value
+                for _ in 0..<50 where requests.count <= index {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                XCTAssertEqual(requests, Array(repeating: .success, count: index + 1))
+            }
+        }
+    }
+
+    @MainActor
+    func testCopyTapRejectsExpirySinceLastSceneTick() async throws {
+        try await withSession { store, _, platform, sceneID in
+            let controller = CodeCopyController()
+            var message = Sample.message(103)
+            let expiry = store.now - 1
+            message.analysis = Analysis(otp: "123", expiresAt: expiry, category: "otp", manual: false,
+                                        state: "complete", error: "", revision: 1)
+            XCTAssertTrue(message.codeAvailable(at: expiry - 1))
+            controller.perform(item: message, store: store, sceneID: sceneID)
+            XCTAssertFalse(controller.copying)
+            XCTAssertEqual(platform.clipboardWrites, 0)
         }
     }
 }

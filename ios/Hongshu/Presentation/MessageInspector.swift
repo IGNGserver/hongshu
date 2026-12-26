@@ -17,7 +17,9 @@ struct MessageInspector: View {
                 Section {
                     LabeledContent("Peer", value: item.sender)
                     LabeledContent("Line", value: item.receiver)
+                        .accessibilityIdentifier("details.line")
                     LabeledContent("Source", value: store.sourceName(item.deviceID))
+                        .accessibilityIdentifier("details.source")
                     LabeledContent("Message date", value: item.receivedDate.formatted(date: .long, time: .standard))
                     LabeledContent("Direction") { Text(item.directionLabel) }
                     LabeledContent("Imported history") { Text(item.historical ? String(localized: "Yes") : String(localized: "No")) }
@@ -74,7 +76,7 @@ struct MessageInspector: View {
             }
         }
         .privacySensitive()
-        .presentationDetents(typeSize.isAccessibilitySize || links.count > 2 ? [.large] : [.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
     }
 

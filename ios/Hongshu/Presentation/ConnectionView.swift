@@ -64,9 +64,10 @@ struct ConnectionView: View {
                     let secret = ProcessInfo.processInfo.environment["HONGSHU_UI_PASSWORD"]
                 {
                     Button("Connect to simulator fixture") {
+                        let scenario = ProcessInfo.processInfo.environment["HONGSHU_UI_SCENARIO"]
                         state.origin = "http://127.0.0.1:\(port)"
                         password = secret
-                        name = "UI Test"
+                        name = scenario.map { "UI Test:\($0)" } ?? "UI Test"
                         perform(.signingIn)
                     }
                     .accessibilityIdentifier("fixture.connect")
@@ -191,12 +192,17 @@ struct ConnectionView: View {
 
     private func actionLabel(_ action: ConnectionOperation, height: CGFloat) -> some View {
         let busy = state.operation == action
-        return HStack(spacing: DesignMetrics.spacing8) {
-            if busy { ProgressView().accessibilityHidden(true) }
-            if action == .testing {
-                if busy { Text("Testing…") } else { Label("Test connection", systemImage: "network") }
+        return ZStack {
+            idleActionContent(action)
+                .hidden()
+                .accessibilityHidden(true)
+            busyActionContent(action)
+                .hidden()
+                .accessibilityHidden(true)
+            if busy {
+                busyActionContent(action)
             } else {
-                if busy { Text("Signing in…") } else { Text("Sign in") }
+                idleActionContent(action)
             }
         }
         .font(.body.weight(.semibold))
@@ -205,6 +211,28 @@ struct ConnectionView: View {
         .padding(.horizontal, DesignMetrics.spacing16)
         .frame(maxWidth: .infinity, minHeight: height)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func idleActionContent(_ action: ConnectionOperation) -> some View {
+        if action == .testing {
+            Label("Test connection", systemImage: "network")
+        } else {
+            Text("Sign in")
+        }
+    }
+
+    private func busyActionContent(_ action: ConnectionOperation) -> some View {
+        HStack(spacing: DesignMetrics.spacing8) {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
+            if action == .testing {
+                Text("Testing…")
+            } else {
+                Text("Signing in…")
+            }
+        }
     }
 
     private func perform(_ action: ConnectionOperation) {
