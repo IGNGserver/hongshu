@@ -2,6 +2,13 @@ import SwiftUI
 
 struct HongshuTheme {
     let scheme: ColorScheme
+    let accentChoice: DesignAccent
+
+    init(scheme: ColorScheme, accent: DesignAccent = .system) {
+        self.scheme = scheme
+        self.accentChoice = accent
+    }
+
     private func pair(_ light: UInt32, _ dark: UInt32) -> Color {
         let v = scheme == .dark ? dark : light
         return Color(.sRGB, red: Double((v >> 16) & 255) / 255,
@@ -9,11 +16,13 @@ struct HongshuTheme {
                      blue: Double(v & 255) / 255, opacity: 1)
     }
     static var brand: Color { Color("AccentColor", bundle: .main) }
-    var accent: Color { Self.brand }
+    var accent: Color { accentChoice.resolvedColor }
     var pressed: Color { pair(0x286BD6, 0x95B5E9) }
     var container: Color { pair(0xD3E3FD, 0x004A77) }
     var onContainer: Color { pair(0x041E49, 0xC2E7FF) }
-    var onAccent: Color { pair(0xFFFFFF, 0x062E6F) }
+    var onAccent: Color {
+        accentChoice == .system ? pair(0xFFFFFF, 0x062E6F) : .white
+    }
     var subtle: Color { pair(0xE2EBF9, 0x232933) }
     var incoming: Color { Color(uiColor: .secondarySystemBackground) }
     var onIncoming: Color { Color(uiColor: .label) }

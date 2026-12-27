@@ -132,5 +132,6 @@ extension ReaderStore {
         suggestion = nil
         platform.removeAll()
         revision &+= 1
+        invalidate()
     }
 }

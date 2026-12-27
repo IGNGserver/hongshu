@@ -19,13 +19,14 @@ enum ConversationTimestamp {
 
 struct UnreadDot: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.designAccent) private var designAccent
     @Environment(\.readerReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     let visible: Bool
 
     var body: some View {
         Circle()
-            .fill(HongshuTheme(scheme: scheme).unread)
+            .fill(HongshuTheme(scheme: scheme, accent: designAccent).unread)
             .frame(width: 8, height: 8)
             .overlay {
                 if contrast == .increased { Circle().strokeBorder(Color.primary, lineWidth: 1) }

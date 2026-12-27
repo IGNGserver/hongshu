@@ -7,7 +7,17 @@ enum DesignAccent: String, CaseIterable, Identifiable, Sendable {
     var id: Self { self }
 
     static func resolve(_ raw: String) -> Color {
-        DesignAccent(rawValue: raw)?.color ?? HongshuTheme.brand
+        (DesignAccent(rawValue: raw) ?? .system).resolvedColor
+    }
+
+    var resolvedColor: Color {
+        color ?? HongshuTheme.brand
+    }
+
+    /// Returns `nil` for `.system` so root window chrome keeps native iOS
+    /// monochrome navigation/toolbar styling rather than forcing blue everywhere.
+    var windowTint: Color? {
+        color
     }
 
     var color: Color? {
@@ -266,6 +276,7 @@ struct DesignExperienceControls: View {
 
 extension EnvironmentValues {
     @Entry var readerReduceMotion = false
+    @Entry var designAccent: DesignAccent = .system
     #if DEBUG
     @Entry var feedbackObserver: ((DesignFeedback) -> Void)?
     #endif
@@ -277,8 +288,8 @@ private struct DesignEnvironmentModifier: ViewModifier {
     @AppStorage("design.motion") private var motionRaw = DesignMotion.system.rawValue
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
-    private var resolvedTint: Color {
-        DesignAccent.resolve(overrideAccentRaw ?? storedAccent)
+    private var activeAccent: DesignAccent {
+        DesignAccent(rawValue: overrideAccentRaw ?? storedAccent) ?? .system
     }
 
     private var disableMotion: Bool {
@@ -287,7 +298,8 @@ private struct DesignEnvironmentModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .tint(resolvedTint)
+            .tint(activeAccent.windowTint)
+            .environment(\.designAccent, activeAccent)
             .environment(\.readerReduceMotion, disableMotion)
             .transaction { transaction in
                 if disableMotion {

@@ -211,6 +211,9 @@ private struct SourceDirectoryContent<Content: View>: View {
             .opacity(showIndicator ? 1 : 0)
             .accessibilityHidden(!showIndicator)
             .task {
+                if !store.hasMetadata && store.online && !store.syncing {
+                    store.invalidate()
+                }
                 showLoading = false
                 try? await Task.sleep(for: .milliseconds(ReaderLoadTiming.indicatorDelayMilliseconds))
                 if !Task.isCancelled { showLoading = true }
@@ -284,6 +287,7 @@ struct SourceList: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 SettingsButton(registerShortcut: true)
+                    .tint(.primary)
             }
         }
         .refreshable { await store.refresh() }

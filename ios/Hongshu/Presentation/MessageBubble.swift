@@ -25,6 +25,7 @@ struct MessageBubble: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.layoutDirection) private var direction
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.designAccent) private var designAccent
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var phase
     @Environment(\.readerReduceMotion) private var reduceMotion
@@ -62,7 +63,7 @@ struct MessageBubble: View {
 
     private var large: Bool { typeSize.isAccessibilitySize }
     private var alignment: HorizontalAlignment { item.sent ? .trailing : .leading }
-    private var theme: HongshuTheme { HongshuTheme(scheme: scheme) }
+    private var theme: HongshuTheme { HongshuTheme(scheme: scheme, accent: designAccent) }
     private var shape: MessageBubbleShape {
         MessageBubbleShape(group: group, tailOnRight: item.sent != (direction == .rightToLeft))
     }

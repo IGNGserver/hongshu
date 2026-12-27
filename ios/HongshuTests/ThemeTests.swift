@@ -7,9 +7,17 @@ final class ThemeTests: XCTestCase {
     func testDefaultAndLegacyOverrides() {
         XCTAssertEqual(DesignAccent.resolve("system"), HongshuTheme.brand)
         XCTAssertEqual(DesignAccent.resolve("unknown"), HongshuTheme.brand)
+        XCTAssertNil(DesignAccent.system.windowTint)
         for choice in DesignAccent.allCases where choice != .system {
             XCTAssertEqual(DesignAccent.resolve(choice.rawValue), choice.color)
+            XCTAssertEqual(choice.windowTint, choice.color)
+            let theme = HongshuTheme(scheme: .light, accent: choice)
+            XCTAssertEqual(theme.outgoing, choice.color)
+            XCTAssertEqual(theme.unread, choice.color)
         }
+        let defaultTheme = HongshuTheme(scheme: .light, accent: .system)
+        XCTAssertEqual(defaultTheme.outgoing, HongshuTheme.brand)
+        XCTAssertEqual(defaultTheme.unread, HongshuTheme.brand)
     }
 
     @MainActor
@@ -83,5 +91,9 @@ final class ThemeTests: XCTestCase {
         XCTAssertFalse(state.begin(.signingIn, hasPassword: false))
         XCTAssertTrue(state.begin(.signingIn, hasPassword: true))
         XCTAssertEqual(state.operation, .signingIn)
+        state.cancel()
+        XCTAssertEqual(state.operation, .idle)
+        XCTAssertEqual(state.probe, .idle)
+        XCTAssertNil(state.signInError)
     }
 }

@@ -133,6 +133,7 @@ struct MessageFilterMenu: View {
     @Environment(ReaderScene.self) private var scene
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityEnabled) private var accessibilityEnabled
+    @Environment(\.designAccent) private var designAccent
     @Bindable var browser: BrowserState
     let compact: Bool
 
@@ -253,6 +254,7 @@ struct MessageFilterMenu: View {
         } label: {
             triggerLabel
         }
+        .tint(browser.hasFilters ? designAccent.resolvedColor : .primary)
         .accessibilityLabel("Filter messages")
         .accessibilityValue(browser.hasFilters ? Text("Filters active") : Text(""))
         .accessibilityIdentifier("filters.open")
@@ -262,18 +264,13 @@ struct MessageFilterMenu: View {
     private var triggerLabel: some View {
         if isCompactRoot {
             if browser.hasFilters {
-                Label("Filter", systemImage: "line.3.horizontal.decrease.circle.fill")
+                Label("Filter", systemImage: "line.3.horizontal.decrease")
                     .labelStyle(.titleAndIcon)
             } else {
                 Text("Filter")
             }
         } else {
-            Label(
-                "Filter messages",
-                systemImage: browser.hasFilters
-                    ? "line.3.horizontal.decrease.circle.fill"
-                    : "line.3.horizontal.decrease.circle"
-            )
+            Label("Filter messages", systemImage: "line.3.horizontal.decrease")
         }
     }
 }
@@ -349,11 +346,13 @@ private struct SenderFilterEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { browser.senderDraft = nil }
+                        .tint(.primary)
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("filters.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { browser.applySender() }
+                        .tint(.primary)
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("filters.apply")
                 }

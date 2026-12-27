@@ -78,6 +78,8 @@ final class ReaderStore {
     var reachable = true
     @ObservationIgnored var routes = [UUID: (sender: String, messageID: Int64?, filter: MessageQuery, destination: ReaderDestination)]()
     @ObservationIgnored var working = false
+    @ObservationIgnored private var lifecycleID: UUID?
+    @ObservationIgnored private var lifecycleTask: Task<Void, Never>?
     @ObservationIgnored var authenticating = false
     @ObservationIgnored var dirty = false
     @ObservationIgnored var forceCatchUp = false
@@ -87,6 +89,10 @@ final class ReaderStore {
     @ObservationIgnored var stream: Task<Void, Never>?
     @ObservationIgnored var socket: URLSessionWebSocketTask?
     @ObservationIgnored var backgroundWork: Task<Bool, Never>?
+    @ObservationIgnored var revokeToken: @Sendable (HubOrigin, String) async throws -> Void = { origin, token in
+        let hub = HubClient.revocation(origin: origin)
+        try await hub.logout(token: token)
+    }
 
     init(vault: any CredentialVault, platform: any ReaderPlatform, defaults: UserDefaults = .standard) {
         self.vault = vault
@@ -114,63 +120,110 @@ final class ReaderStore {
         try await client.testConnection()
     }
 
+    private func waitForLifecycle() async {
+        while let task = lifecycleTask {
+            await task.value
+        }
+    }
+
+    private func performLifecycle<T: Sendable>(
+        cancellable: Bool = false,
+        _ operation: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
+        await waitForLifecycle()
+        let id = UUID()
+        lifecycleID = id
+        var outcome: Result<T, Error>?
+        let task = Task { @MainActor in
+            working = true
+            defer {
+                working = false
+                if self.lifecycleID == id {
+                    self.lifecycleID = nil
+                    self.lifecycleTask = nil
+                }
+            }
+            do {
+                outcome = .success(try await operation())
+            } catch {
+                outcome = .failure(error)
+            }
+        }
+        lifecycleTask = task
+        if cancellable {
+            await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } else {
+            await task.value
+        }
+        return try (outcome ?? .failure(CancellationError())).get()
+    }
+
     func login(origin: String, name: String, password: String) async throws {
-        guard session == nil, !working, !locked, !activeScenes.isEmpty else { throw HubError.staleAction }
-        let generation = identity
-        working = true
-        defer { working = false }
-        let address = try HubOrigin(origin)
-        let hub = HubClient(origin: address)
-        let login = try await hub.login(name: name, password: password)
-        let credential = ViewerIdentity(installation: UUID(), origin: address.value,
-                                        deviceID: login.device.id, token: login.token)
-        var cache: ReaderCache?
-        do {
-            try ensureCurrent(generation)
-            guard login.device.isViewer, !login.token.isEmpty else { throw HubError.unsupportedViewer }
-            let info = try await hub.me(token: login.token)
-            try ensureCurrent(generation)
-            try info.validate(deviceID: credential.deviceID)
-            let database = ReaderCache(file: try vault.database(for: credential))
-            cache = database
-            _ = try await database.open(deviceID: credential.deviceID)
-            try ensureCurrent(generation)
-            let admitted = try await database.admit(info, deviceID: credential.deviceID)
-            try ensureCurrent(generation)
-            guard !activeScenes.isEmpty else { throw HubError.locked }
-            try vault.save(credential)
-            self.identity = UUID()
-            self.session = Session(identity: credential, hub: hub, cache: database)
-            state = admitted
-            failure = nil
-            online = true
-            startLiveSync()
-        } catch {
-            await cache?.close()
-            if identity == generation { try? vault.erase() }
-            // Use an independent task so cancelling the login view doesn't cancel revocation.
-            await Task { try? await hub.logout(token: login.token) }.value
-            throw (error as? HubError) ?? HubError.storage
+        try await performLifecycle(cancellable: true) { [self] in
+            guard session == nil, !locked, !activeScenes.isEmpty else { throw HubError.staleAction }
+            let generation = identity
+            let address = try HubOrigin(origin)
+            let hub = HubClient(origin: address)
+            let login = try await hub.login(name: name, password: password)
+            let credential = ViewerIdentity(installation: UUID(), origin: address.value,
+                                            deviceID: login.device.id, token: login.token)
+            var cache: ReaderCache?
+            do {
+                try ensureCurrent(generation)
+                guard login.device.isViewer, !login.token.isEmpty else { throw HubError.unsupportedViewer }
+                let info = try await hub.me(token: login.token)
+                try ensureCurrent(generation)
+                try info.validate(deviceID: credential.deviceID)
+                let database = ReaderCache(file: try vault.database(for: credential))
+                cache = database
+                _ = try await database.open(deviceID: credential.deviceID)
+                try ensureCurrent(generation)
+                let admitted = try await database.admit(info, deviceID: credential.deviceID)
+                try ensureCurrent(generation)
+                guard !activeScenes.isEmpty else { throw HubError.locked }
+                try vault.save(credential)
+                self.identity = UUID()
+                self.session = Session(identity: credential, hub: hub, cache: database)
+                state = admitted
+                failure = nil
+                online = true
+                ready = true
+                startLiveSync()
+            } catch {
+                await cache?.close()
+                if identity == generation { try? vault.erase() }
+                // Fire-and-forget revocation on a fast-fail client so login errors surface immediately.
+                let revokeFn = self.revokeToken
+                let token = login.token
+                Task.detached(priority: .utility) {
+                    try? await revokeFn(address, token)
+                }
+                throw (error as? HubError) ?? HubError.storage
+            }
         }
     }
 
     func restore() async throws {
-        guard !working, !locked, platform.protectedDataAvailable else { throw HubError.locked }
-        working = true
-        defer { working = false }
-        let generation = identity
-        guard let credential = try vault.load() else {
-            clearPreferences()
-            ready = true
-            return
+        try await performLifecycle(cancellable: true) { [self] in
+            guard !locked, platform.protectedDataAvailable else { throw HubError.locked }
+            let generation = identity
+            guard let credential = try vault.load() else {
+                clearPreferences()
+                ready = true
+                return
+            }
+            let hub = HubClient(origin: try HubOrigin(credential.origin))
+            let cache = ReaderCache(file: try vault.database(for: credential))
+            let saved = try await cache.open(deviceID: credential.deviceID)
+            try ensureCurrent(generation)
+            session = Session(identity: credential, hub: hub, cache: cache)
+            state = saved
+            ready = saved != nil
         }
-        let hub = HubClient(origin: try HubOrigin(credential.origin))
-        let cache = ReaderCache(file: try vault.database(for: credential))
-        let saved = try await cache.open(deviceID: credential.deviceID)
-        try ensureCurrent(generation)
-        session = Session(identity: credential, hub: hub, cache: cache)
-        state = saved
-        ready = saved != nil
     }
 
     func becameActive(_ scene: UUID) async {
@@ -180,6 +233,7 @@ final class ReaderStore {
             task.cancel()
             _ = await task.value
         }
+        await waitForLifecycle()
         guard activeScenes.contains(scene), !working else { return }
         if locked {
             if !appLock && platform.protectedDataAvailable { await unlock() }
@@ -221,7 +275,8 @@ final class ReaderStore {
         let generation = identity
         do {
             if appLock { try await platform.authenticate() }
-            guard identity == generation, platform.protectedDataAvailable else { return }
+            await waitForLifecycle()
+            guard identity == generation, locked, platform.protectedDataAvailable else { return }
             failure = nil
             locked = false
             try await restore()
@@ -277,23 +332,35 @@ final class ReaderStore {
     func logout(revoke: Bool = true) async {
         guard let previous = detach() else { return }
         let generation = identity
-        working = true
-        ready = false
-        clearPreferences()
-        inboxRequested = false
-        failure = nil
-        await previous.cache.close()
-        do { try vault.erase() } catch { failure = HubError.storage.localizedDescription }
-        if revoke {
-            let hub = HubClient(origin: previous.hub.origin)
-            do { try await hub.logout(token: previous.identity.token) }
-            catch HubError.unauthorized {}
-            catch { failure = HubError.pendingRevocation.localizedDescription }
-        } else {
-            failure = HubError.unauthorized.localizedDescription
+        try? await performLifecycle { [self] in
+            defer {
+                if !locked && session == nil {
+                    ready = true
+                }
+            }
+            clearPreferences()
+            inboxRequested = false
+            failure = revoke ? nil : HubError.unauthorized.localizedDescription
+            await previous.cache.close()
+            do { try vault.erase() } catch { failure = HubError.storage.localizedDescription }
+            if revoke {
+                let origin = previous.hub.origin
+                let token = previous.identity.token
+                let revokeFn = self.revokeToken
+                Task.detached(priority: .utility) { [weak self] in
+                    do {
+                        try await revokeFn(origin, token)
+                    } catch HubError.unauthorized {
+                    } catch {
+                        await MainActor.run {
+                            guard let self, self.identity == generation, self.session == nil,
+                                  !self.locked, self.failure == nil else { return }
+                            self.failure = HubError.pendingRevocation.localizedDescription
+                        }
+                    }
+                }
+            }
         }
-        working = false
-        if generation == identity { ready = true }
     }
 
     func isUnread(_ item: Message) -> Bool {

@@ -160,8 +160,9 @@ struct BrowserView: View {
                 SettingsButton(registerShortcut: true)
             }
         } label: {
-            Label("More actions", systemImage: "ellipsis.circle")
+            Label("More actions", systemImage: "ellipsis")
         }
+        .tint(.primary)
         .accessibilityIdentifier("browser.more")
     }
 
