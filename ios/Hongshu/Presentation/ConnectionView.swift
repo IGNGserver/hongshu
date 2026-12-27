@@ -43,6 +43,10 @@ struct ConnectionPresentation {
         }
         operation = .idle
     }
+
+    mutating func cancel() {
+        operation = .idle
+    }
 }
 
 struct ConnectionView: View {
@@ -241,17 +245,24 @@ struct ConnectionView: View {
         let identity = store.identity
         let address = state.origin
         request = Task {
+            defer {
+                if state.operation == action {
+                    state.cancel()
+                }
+            }
             do {
                 if action == .testing {
                     try await store.testConnection(origin: address)
                 } else {
                     try await store.login(origin: address, name: name, password: password)
                 }
-                guard !Task.isCancelled, store.identity == identity else { return }
+                guard !Task.isCancelled else { return }
+                guard store.identity == identity else { return }
                 state.finish()
                 if action == .testing { testSuccess += 1 }
             } catch {
-                guard !Task.isCancelled, store.identity == identity else { return }
+                guard !Task.isCancelled else { return }
+                guard store.identity == identity else { return }
                 let problem = HubError.transport(error)
                 state.finish(error: problem)
                 requestFailure += 1

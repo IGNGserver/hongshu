@@ -197,7 +197,9 @@ extension ReaderStore {
         case .epochChanged:
             if let session { await resetEpoch(session, generation: generation) }
         case .cursorReset, .aiDisabled, .staleAction, .staleCode, .expired:
-            break
+            if !ready {
+                failure = reason.localizedDescription
+            }
         default:
             if reason.retryable || [.trust, .localNetwork].contains(reason) {
                 online = false

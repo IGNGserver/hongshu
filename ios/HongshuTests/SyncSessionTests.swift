@@ -272,4 +272,97 @@ final class SyncSessionTests: XCTestCase {
             XCTAssertEqual(platform.clipboardWrites, 0)
         }
     }
+
+    @MainActor
+    func testLogoutCompletesLocalTeardownWithoutWaitingForRemoteRevocation() async throws {
+        let revocation = try HubClient.revocation(origin: HubOrigin("https://fixture.invalid"))
+        XCTAssertFalse(revocation.waitsForConnectivity)
+        XCTAssertEqual(revocation.resourceTimeout, 5)
+        revocation.cancel()
+
+        try await withSession { store, vault, _, _ in
+            let started = expectation(description: "background revocation started")
+            store.revokeToken = { _, _ in
+                started.fulfill()
+                try await Task.sleep(for: .seconds(60))
+            }
+
+            await store.logout(revoke: true)
+            XCTAssertNil(store.session)
+            XCTAssertNil(vault.identity)
+            XCTAssertFalse(store.working)
+            XCTAssertTrue(store.ready)
+            XCTAssertFalse(store.locked)
+            XCTAssertEqual(
+                RootWindowState.resolve(
+                    locked: store.locked,
+                    ready: store.ready,
+                    hasSession: store.session != nil,
+                    failure: store.failure,
+                    delayElapsed: true
+                ),
+                .ready
+            )
+            await fulfillment(of: [started], timeout: 2)
+        }
+    }
+
+    @MainActor
+    func testUnlockAndBecameActiveSerializeAfterLogoutWithoutDeadlock() async throws {
+        try await withSession { store, vault, _, scene in
+            store.revokeToken = { _, _ in }
+            let logoutTask = Task { await store.logout(revoke: true) }
+            // Let logout() enter local teardown and suspend before lock() races with it.
+            await Task.yield()
+            store.lock()
+            let unlockTask = Task { await store.unlock() }
+            await logoutTask.value
+            await unlockTask.value
+            await store.becameActive(scene)
+
+            XCTAssertNil(vault.identity)
+            XCTAssertNil(store.session)
+            XCTAssertFalse(store.working)
+            XCTAssertFalse(store.locked)
+            XCTAssertTrue(store.ready)
+            XCTAssertNil(store.failure)
+        }
+    }
+
+    @MainActor
+    func testInitialRestoreSurfacesIgnoredHubErrorsInsteadOfSpinning() async throws {
+        try await withSession { store, _, _, _ in
+            store.ready = true
+            store.failure = nil
+            await store.handle(HubError.cursorReset, generation: store.identity)
+            XCTAssertNil(store.failure, "Ignored errors while ready remain non-fatal")
+
+            store.ready = false
+            store.failure = nil
+            await store.handle(HubError.cursorReset, generation: store.identity)
+            let message = try XCTUnwrap(store.failure)
+            XCTAssertEqual(
+                RootWindowState.resolve(
+                    locked: store.locked,
+                    ready: store.ready,
+                    hasSession: store.session != nil,
+                    failure: store.failure,
+                    delayElapsed: true
+                ),
+                .startupFailure(message: message)
+            )
+        }
+    }
+
+    @MainActor
+    func testClearCacheRequestsSyncWhenReachable() async throws {
+        try await withSession { store, _, _, _ in
+            store.reachable = true
+            store.online = true
+            try await store.clearCache()
+            XCTAssertFalse(store.hasMetadata)
+            XCTAssertNotNil(store.worker)
+            store.stopLiveSync()
+        }
+    }
 }

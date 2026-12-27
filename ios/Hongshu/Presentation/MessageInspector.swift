@@ -37,6 +37,24 @@ struct MessageInspector: View {
                             } label: {
                                 Label(link.authority, systemImage: "arrow.up.right.square")
                             }
+                            .confirmationDialog(
+                                "Open an external link?",
+                                isPresented: Binding(
+                                    get: { opening?.id == link.id },
+                                    set: { if !$0 && opening?.id == link.id { opening = nil } }
+                                ),
+                                titleVisibility: .visible,
+                                presenting: opening?.id == link.id ? link : nil
+                            ) { presented in
+                                Button("Open \(presented.authority)") {
+                                    if !item.containsCode, links.contains(where: { $0.id == presented.id }) {
+                                        openURL(presented.id)
+                                    }
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: { presented in
+                                Text("The destination \(presented.authority) will receive the full link, which may contain personal information.")
+                            }
                         }
                     }
                 }
@@ -51,26 +69,13 @@ struct MessageInspector: View {
                 }.value
                 if !Task.isCancelled { links = result }
             }
-            .confirmationDialog(
-                "Open an external link?",
-                isPresented: Binding(
-                    get: { opening != nil },
-                    set: { if !$0 { opening = nil } }
-                ),
-                titleVisibility: .visible, presenting: opening
-            ) { link in
-                Button("Open \(link.authority)") {
-                    if !item.containsCode, links.contains(where: { $0.id == link.id }) { openURL(link.id) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { link in
-                Text("The destination \(link.authority) will receive the full link, which may contain personal information.")
-            }
             .navigationTitle("Message details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Done") { dismiss() }
+                        .tint(.primary)
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("details.close")
                 }
             }

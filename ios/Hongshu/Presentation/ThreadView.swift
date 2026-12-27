@@ -122,9 +122,23 @@ struct ThreadView: View {
                     Button("Refresh", systemImage: "arrow.clockwise") { retry += 1 }
                         .keyboardShortcut("r")
                 } label: {
-                    Label("Conversation actions", systemImage: "ellipsis.circle")
+                    Label("Conversation actions", systemImage: "ellipsis")
                 }
+                .tint(.primary)
                 .accessibilityIdentifier("thread.actions")
+                .confirmationDialog(
+                    "Update read status on every device?",
+                    isPresented: Binding(
+                        get: { readTarget != nil },
+                        set: { if !$0 { readTarget = nil } }
+                    ),
+                    titleVisibility: .visible, presenting: readTarget
+                ) { message in
+                    Button("Mark as read") { markRead(message) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { message in
+                    Text("Mark \(message.sender) as read through \(message.receivedDate.formatted())? This includes earlier arrivals on all lines.")
+                }
             }
         }
         .task(id: QueryRefresh(scope: thread.scope, revision: store.revision, retry: retry, active: phase == .active)) {
@@ -145,19 +159,6 @@ struct ThreadView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
             rows.updateGrouping()
-        }
-        .confirmationDialog(
-            "Update read status on every device?",
-            isPresented: Binding(
-                get: { readTarget != nil },
-                set: { if !$0 { readTarget = nil } }
-            ),
-            titleVisibility: .visible, presenting: readTarget
-        ) { message in
-            Button("Mark as read") { markRead(message) }
-            Button("Cancel", role: .cancel) {}
-        } message: { message in
-            Text("Mark \(message.sender) as read through \(message.receivedDate.formatted())? This includes earlier arrivals on all lines.")
         }
         .alert(
             "Read status was not updated",

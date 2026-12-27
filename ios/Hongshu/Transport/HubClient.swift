@@ -34,10 +34,14 @@ protocol SyncTransport: Sendable {
 
 final class HubClient: SyncTransport {
     let origin: HubOrigin
+    let waitsForConnectivity: Bool
+    let resourceTimeout: TimeInterval
     private let session: URLSession
 
-    init(origin: HubOrigin) {
+    init(origin: HubOrigin, waitsForConnectivity: Bool = true, resourceTimeout: TimeInterval = 40) {
         self.origin = origin
+        self.waitsForConnectivity = waitsForConnectivity
+        self.resourceTimeout = resourceTimeout
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
@@ -45,12 +49,16 @@ final class HubClient: SyncTransport {
         config.urlCredentialStorage = nil
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 18
-        config.timeoutIntervalForResource = 40
+        config.timeoutIntervalForRequest = min(18, resourceTimeout)
+        config.timeoutIntervalForResource = resourceTimeout
         #if os(iOS)
-        config.waitsForConnectivity = true
+        config.waitsForConnectivity = waitsForConnectivity
         #endif
         session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
+    }
+
+    static func revocation(origin: HubOrigin) -> HubClient {
+        HubClient(origin: origin, waitsForConnectivity: false, resourceTimeout: 5)
     }
 
     deinit { session.invalidateAndCancel() }

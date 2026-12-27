@@ -5,9 +5,14 @@ struct SettingsView: View {
     @Environment(ReaderStore.self) private var store
     @Environment(ReaderScene.self) private var scene
     @Environment(\.dismiss) private var dismiss
+    private enum ActiveAction: Equatable {
+        case sync, clearCache, appLock, logout
+    }
+
     @State private var signingOut = false
     @State private var clearing = false
-    @State private var running = false
+    @State private var activeAction: ActiveAction?
+    @State private var actionTask: Task<Void, Never>?
     @State private var failure: String?
 
     var presentedAsSheet = false
@@ -36,7 +41,21 @@ struct SettingsView: View {
                 privacy
                 Section("Local storage") {
                     LabeledContent("Cached messages", value: store.cacheCount.formatted())
-                    Button("Clear cache", role: .destructive) { clearing = true }
+                    Button(role: .destructive) { clearing = true } label: {
+                        HStack {
+                            Text("Clear cache")
+                            if activeAction == .clearCache {
+                                Spacer()
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(activeAction != nil)
+                    .confirmationDialog("Clear cached messages?", isPresented: $clearing, titleVisibility: .visible) {
+                        Button("Clear cache", role: .destructive) { run(.clearCache) { try await store.clearCache() } }
+                    } message: {
+                        Text("This removes saved messages from this installation. Your Hub history remains available.")
+                    }
                 }
                 Section("Updates") {
                     UpdateCard()
@@ -62,32 +81,41 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    Button("Sign out", role: .destructive) { signingOut = true }
-                        .accessibilityIdentifier("settings.logout")
+                    Button(role: .destructive) { signingOut = true } label: {
+                        HStack {
+                            Text("Sign out")
+                            if activeAction == .logout {
+                                Spacer()
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(activeAction != nil)
+                    .accessibilityIdentifier("settings.logout")
+                    .confirmationDialog("Sign out of this Hub?", isPresented: $signingOut, titleVisibility: .visible) {
+                        Button("Sign out", role: .destructive) { signOut() }
+                            .accessibilityIdentifier("settings.confirmLogout")
+                    } message: {
+                        Text("This clears local messages and unsent read updates in every window. It leaves your Hub history intact.")
+                    }
                 } footer: {
                     Text("Signing out clears this installation. If you also use the Home Screen web app, sign out there separately.")
                 }
             }
-            .disabled(running)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if presentedAsSheet {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                        Button("Done") { dismiss() }
+                            .tint(.primary)
+                            .keyboardShortcut(.cancelAction)
                     }
                 }
             }
-            .confirmationDialog("Sign out of this Hub?", isPresented: $signingOut, titleVisibility: .visible) {
-                Button("Sign out", role: .destructive) { run { await store.logout() } }
-                    .accessibilityIdentifier("settings.confirmLogout")
-            } message: {
-                Text("This clears local messages and unsent read updates in every window. It leaves your Hub history intact.")
-            }
-            .confirmationDialog("Clear cached messages?", isPresented: $clearing, titleVisibility: .visible) {
-                Button("Clear cache", role: .destructive) { run { try await store.clearCache() } }
-            } message: {
-                Text("This removes saved messages from this installation. Your Hub history remains available.")
+            .onDisappear {
+                actionTask?.cancel()
+                actionTask = nil
             }
             .alert(
                 "Settings could not be updated",
@@ -134,10 +162,18 @@ struct SettingsView: View {
             if let message = store.failure {
                 DesignStatusBanner(message: message, tone: .error)
             }
-            Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
-                run { await store.refresh() }
+            Button {
+                run(.sync) { await store.refresh() }
+            } label: {
+                HStack {
+                    Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+                    if activeAction == .sync || store.syncing {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                    }
+                }
             }
-            .disabled(store.syncing)
+            .disabled(store.syncing || activeAction != nil)
         }
     }
 
@@ -145,12 +181,18 @@ struct SettingsView: View {
         @Bindable var store = store
         return Section {
             Toggle("Hide message previews", isOn: $store.hidePreviews)
-            Toggle(
-                "Require device authentication",
-                isOn: Binding(
-                    get: { store.appLock },
-                    set: { value in run { try await store.setAppLock(value) } }
-                ))
+            HStack {
+                Toggle(
+                    "Require device authentication",
+                    isOn: Binding(
+                        get: { store.appLock },
+                        set: { value in run(.appLock) { try await store.setAppLock(value) } }
+                    ))
+                .disabled(activeAction != nil)
+                if activeAction == .appLock {
+                    ProgressView().controlSize(.small)
+                }
+            }
             if store.appLock {
                 Button("Lock now", systemImage: "lock") { store.lock() }
             }
@@ -165,20 +207,45 @@ struct SettingsView: View {
         }
     }
 
-    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard !running else { return }
-        running = true
+    private func run(_ action: ActiveAction, _ operation: @escaping @MainActor () async throws -> Void) {
+        guard activeAction == nil else { return }
+        activeAction = action
+        actionTask = Task {
+            defer {
+                if activeAction == action { activeAction = nil }
+                actionTask = nil
+            }
+            do {
+                try await operation()
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+        }
+    }
+
+    private func signOut() {
+        guard activeAction == nil else { return }
+        activeAction = .logout
+        // Detached from actionTask so dismissing Settings does not cancel logout teardown.
         Task {
-            defer { running = false }
-            do { try await operation() } catch { failure = error.localizedDescription }
+            defer { if activeAction == .logout { activeAction = nil } }
+            await store.logout()
         }
     }
 }
 
 private struct NotificationSettings: View {
+    private enum ActiveAction: Equatable {
+        case mode(ReminderMode)
+        case testAlert
+    }
+
     @Environment(ReaderStore.self) private var store
     @Environment(\.openURL) private var openURL
-    @State private var busy = false
+    @State private var activeAction: ActiveAction?
+    @State private var actionTask: Task<Void, Never>?
     @State private var failure: String?
     @State private var testScheduled = false
 
@@ -213,12 +280,15 @@ private struct NotificationSettings: View {
         }
         .navigationTitle("Reminders")
         .navigationBarTitleDisplayMode(.inline)
-        .disabled(busy)
+        .onDisappear {
+            actionTask?.cancel()
+            actionTask = nil
+        }
     }
 
     private func option(_ mode: ReminderMode, title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
         Button {
-            run { try await store.setReminderMode(mode) }
+            run(.mode(mode)) { try await store.setReminderMode(mode) }
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -226,7 +296,9 @@ private struct NotificationSettings: View {
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if store.reminderMode == mode {
+                if activeAction == .mode(mode) {
+                    ProgressView().controlSize(.small)
+                } else if store.reminderMode == mode {
                     Image(systemName: "checkmark").foregroundStyle(.tint)
                 }
             }
@@ -234,6 +306,7 @@ private struct NotificationSettings: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(activeAction != nil)
         .accessibilityAddTraits(store.reminderMode == mode ? .isSelected : [])
     }
 
@@ -252,12 +325,21 @@ private struct NotificationSettings: View {
             if store.notificationDenied, let settings = URL(string: UIApplication.openSettingsURLString) {
                 Button("Open System Settings") { openURL(settings) }
             } else if store.reminderMode == .local {
-                Button("Schedule a test alert") {
-                    run {
+                Button {
+                    run(.testAlert) {
                         try await store.testNotification()
                         testScheduled = true
                     }
+                } label: {
+                    HStack {
+                        Text("Schedule a test alert")
+                        if activeAction == .testAlert {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
                 }
+                .disabled(activeAction != nil)
                 if testScheduled { Text("Test scheduled. Leave the app to see the alert.") }
             }
         } header: {
@@ -284,13 +366,22 @@ private struct NotificationSettings: View {
         }
     }
 
-    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
+    private func run(_ action: ActiveAction, _ operation: @escaping @MainActor () async throws -> Void) {
+        guard activeAction == nil else { return }
         failure = nil
-        busy = true
-        Task {
-            defer { busy = false }
-            do { try await operation() } catch { failure = error.localizedDescription }
+        activeAction = action
+        actionTask = Task {
+            defer {
+                if activeAction == action { activeAction = nil }
+                actionTask = nil
+            }
+            do {
+                try await operation()
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
         }
     }
 }
