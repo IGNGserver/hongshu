@@ -491,9 +491,9 @@ sys.exit(int(sys.argv[2]) if action == sys.argv[3] else 0)
 
     def test_selected_ios_failure_or_skip_blocks_verify(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn("needs: [scope, ios]\n    if: always()", ci)
+        self.assertIn("needs: [linux-route, scope, ios]\n    if: always()", ci)
         self.assertIn("if: needs.scope.outputs.ios == 'true'", ci)
-        self.assertIn("runs-on: xcode-27", ci)
+        self.assertIn("pve1-macos26", ci)
         self.assertIn("name: hongshu-ios-unsigned", ci)
         self.assertNotIn("hongshu-ios-unsigned", (ROOT / ".github/workflows/release.yml").read_text())
         check = ci.split("- name: Require the iOS result when selected", 1)[1].split("run: |", 1)[1].split("\n\n", 1)[0]
@@ -523,7 +523,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("if: needs.scope.outputs.android == 'true'", ci)
         for job in ("server-web:", "android:", "ios:", "image:", "publish:"):
             self.assertIn(job, release)
-        self.assertIn("needs: [prepare, server-web, android, ios, image]", release)
+        self.assertIn("needs: [linux-route, prepare, server-web, android, ios, image]", release)
         self.assertIn("TRIVY_PLATFORM: linux/amd64", release)
         self.assertIn("TRIVY_PLATFORM: linux/arm64", release)
         self.assertIn("verify-android-release.py", release)

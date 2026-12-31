@@ -24,7 +24,7 @@ if [[ "$allow_x86_archive_only" != "1" ]]; then
   grep -Eq '^Xcode 27([.]|$)' <<< "$toolchain"
 fi
 grep -Eq 'Swift version 6\.([4-9]|[1-9][0-9]+)(\.| )' <<< "$compiler"
-device_sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+device_sdk=$(xcrun --sdk "${IOS_DEVICE_SDK:-iphoneos}" --show-sdk-version)
 sim_sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
 echo "iPhoneOS SDK $device_sdk • simulator SDK $sim_sdk"
 [[ "$device_sdk" == 27.* ]]
