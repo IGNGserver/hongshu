@@ -207,7 +207,7 @@ jobs:
         working-directory: web
         run: npm ci && npm test && npm run check && npm run build
       - name: Install browser smoke dependencies
-        run: web/node_modules/.bin/playwright install ${{ runner.environment == 'self-hosted' && '' || '--with-deps' }} chromium
+        run: web/node_modules/.bin/playwright install ${{ runner.environment != 'self-hosted' && '--with-deps' || '' }} chromium
       - name: Exercise browser against isolated MySQL
         run: node scripts/browser-smoke.cjs
         env:

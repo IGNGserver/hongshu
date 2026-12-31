@@ -243,7 +243,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: "22"}
       - run: npm ci --prefix web
-      - run: web/node_modules/.bin/playwright install ${{ runner.environment == 'self-hosted' && '' || '--with-deps' }} chromium
+      - run: web/node_modules/.bin/playwright install ${{ runner.environment != 'self-hosted' && '--with-deps' || '' }} chromium
       - run: WEB_BUILD_DIR="$RUNNER_TEMP/hongshu-web" npm --prefix web run build
       - run: PLAYWRIGHT_MODULE="$GITHUB_WORKSPACE/web/node_modules/playwright" HONGSHU_BINARY="$RUNNER_TEMP/hongshu" node scripts/browser-smoke.cjs
         env:
@@ -267,7 +267,7 @@ jobs:
       - name: Install isolated PWA browser test runtime
         run: |
           npm ci
-          ./node_modules/.bin/playwright install ${{ runner.environment == 'self-hosted' && '' || '--with-deps' }} chromium
+          ./node_modules/.bin/playwright install ${{ runner.environment != 'self-hosted' && '--with-deps' || '' }} chromium
         working-directory: web
       - name: Verify install assets, adaptive layout and actual Service Worker lifecycle
         run: node scripts/pwa-browser-smoke.cjs
