@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -14,9 +15,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-route:
+    name: Route Linux runner
+    runs-on: ${{ fromJSON((vars.FORCE_SELF_HOSTED_LINUX == 'true' && vars.PVE1_LINUX_OFFLINE != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && '["self-hosted","Linux","X64","pve1-linux"]' || '"ubuntu-24.04"') }}
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - name: Pick official or pve1-linux runner
+        id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_RUNNER: ubuntu-24.04
+          FORCE_SELF_HOSTED: ${{ vars.FORCE_SELF_HOSTED_LINUX }}
+          PVE1_OFFLINE: ${{ vars.PVE1_LINUX_OFFLINE }}
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
+        run: |
+          set -euo pipefail
+          OFFICIAL="\"${BASE_RUNNER}\""
+          SELF='["self-hosted","Linux","X64","pve1-linux"]'
+          if [[ "$IS_FORK_PR" == "true" || "$PVE1_OFFLINE" == "true" ]]; then
+            echo "runner=$OFFICIAL" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$FORCE_SELF_HOSTED" == "true" ]]; then
+            echo "runner=$SELF" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pick="$OFFICIAL"
+          if command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+            qwait=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" \
+              --jq '.jobs[] | select(.name=="Route Linux runner" and .started_at != null and .created_at != null) | (((.started_at | fromdateiso8601) - (.created_at | fromdateiso8601)))' 2>/dev/null | head -n 1 || echo 0)
+            stale_queued=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?status=queued&per_page=20" 2>/dev/null | jq -r --argjson rid "${GITHUB_RUN_ID}" '[.workflow_runs[] | select(.id != $rid and ((now - (.created_at | fromdateiso8601)) >= 15))] | length' 2>/dev/null | head -n 1 || echo 0)
+            inprog=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?status=in_progress&per_page=20" 2>/dev/null | jq -r --argjson rid "${GITHUB_RUN_ID}" '[.workflow_runs[] | select(.id != $rid)] | length' 2>/dev/null | head -n 1 || echo 0)
+            [[ "$qwait" =~ ^[0-9]+$ ]] || qwait=0
+            [[ "$stale_queued" =~ ^[0-9]+$ ]] || stale_queued=0
+            [[ "$inprog" =~ ^[0-9]+$ ]] || inprog=0
+            echo "probe: qwait=${qwait}s stale_queued=${stale_queued} in_progress=${inprog}"
+            if [[ "$qwait" -ge 15 || "$stale_queued" -gt 0 || "$inprog" -ge 10 ]]; then
+              pick="$SELF"
+            fi
+          fi
+          echo "selected=$pick"
+          echo "runner=$pick" >> "$GITHUB_OUTPUT"
+
   scope:
     name: scope
-    runs-on: ubuntu-24.04
+    needs: [linux-route]
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 5
     outputs:
       full: ${{ steps.plan.outputs.full }}
@@ -57,55 +107,35 @@ jobs:
   ios_official:
     name: ios (official)
     needs: scope
-    if: needs.scope.outputs.ios == 'true' && vars.FORCE_SELF_HOSTED_IOS != 'true'
-    runs-on: xcode-27
+    if: needs.scope.outputs.ios == 'true'
+    runs-on: ${{ fromJSON((vars.FORCE_OFFICIAL_MACOS == 'true' || vars.PVE1_MACOS_OFFLINE == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && '"macos-26"' || '["self-hosted","macOS","X64","pve1-macos26","ios27-sdk"]') }}
     # Two sequential devices (5m build + 20m cold start and tests each), then archive.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Test on iPhone and iPad 27 and verify the unsigned device archive
-        run: bash ios/ci.sh
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-          IOS_BUILD_DIR: ${{ runner.temp }}/hongshu-ios
-      - name: Upload unsigned IPA and checksum for personal testing
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: hongshu-ios-unsigned
-          path: ${{ runner.temp }}/hongshu-ios/dist/
-          retention-days: 7
-          overwrite: true
-          if-no-files-found: error
-
-  ios_self_hosted:
-    name: ios (self-hosted macos26-dev fallback)
-    needs: [scope, ios_official]
-    if: ${{ always() && !cancelled() && needs.scope.outputs.ios == 'true' && (vars.FORCE_SELF_HOSTED_IOS == 'true' || (needs.ios_official.result != 'success' && needs.ios_official.result != 'skipped')) }}
-    runs-on: [self-hosted, macOS, X64, ios27-sdk]
-    timeout-minutes: 20
-    env:
-      DEVELOPER_DIR: /Applications/Xcode-26.6-iOS27.app/Contents/Developer
-      TOOLCHAINS: org.swift.644202612011a
-      HONGSHU_ALLOW_X86_ARCHIVE_ONLY: '1'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Verify patched Xcode and iOS 27 SDK
+      - name: Configure self-hosted Xcode 26.6 + iOS 27.0 SDK
+        if: runner.environment == 'self-hosted'
         shell: bash
         run: |
           set -euo pipefail
-          test -d "$DEVELOPER_DIR" || { echo "Patched Xcode with iOS 27 SDK required"; exit 1; }
+          source /usr/local/etc/xcode-ios27-env.sh
+          printf 'DEVELOPER_DIR=%s\nTOOLCHAINS=%s\n' "$DEVELOPER_DIR" "$TOOLCHAINS" >> "$GITHUB_ENV"
+          printf '%s\n/usr/local/opt/node@24/bin\n/usr/local/bin\n' "$DEVELOPER_DIR/usr/bin" >> "$GITHUB_PATH"
           xcodebuild -version
-          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
-          echo "iphoneos SDK: ${sdk_version}"
-          [[ "$sdk_version" == 27.* ]] || { echo "Expected iOS 27.x SDK, got ${sdk_version}"; exit 1; }
-      - name: Test on iPhone and iPad and verify the unsigned device archive
-        run: bash ios/ci.sh
+          xcodebuild -showsdks | grep -i iphoneos
+      - name: Test on iPhone and iPad 27 and verify the unsigned device archive
+        run: |
+          if [[ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          bash ios/ci.sh
         env:
           IOS_BUILD_DIR: ${{ runner.temp }}/hongshu-ios
+          HONGSHU_ALLOW_X86_ARCHIVE_ONLY: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
+          IOS_DEVICE_SDK: ${{ runner.environment == 'self-hosted' && 'iphoneos27.0' || 'iphoneos' }}
+          SDKROOT: ${{ runner.environment == 'self-hosted' && 'iphoneos27.0' || '' }}
       - name: Upload unsigned IPA and checksum for personal testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -117,28 +147,27 @@ jobs:
 
   ios:
     name: ios
-    needs: [scope, ios_official, ios_self_hosted]
+    needs: [linux-route, scope, ios_official]
     if: always() && needs.scope.outputs.ios == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 5
     steps:
-      - name: Require official or self-hosted iOS job to succeed
+      - name: Require official iOS job to succeed
         env:
           OFFICIAL: ${{ needs.ios_official.result }}
-          SELF_HOSTED: ${{ needs.ios_self_hosted.result }}
         run: |
-          if [[ "$OFFICIAL" == "success" || "$SELF_HOSTED" == "success" ]]; then
-            echo "iOS check passed (official=$OFFICIAL, self_hosted=$SELF_HOSTED)"
+          if [[ "$OFFICIAL" == "success" ]]; then
+            echo "iOS check passed (official=$OFFICIAL)"
             exit 0
           fi
-          echo "iOS check failed (official=$OFFICIAL, self_hosted=$SELF_HOSTED)" >&2
+          echo "iOS check failed (official=$OFFICIAL)" >&2
           exit 1
 
   verify:
     name: verify
-    needs: [scope, ios]
+    needs: [linux-route, scope, ios]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -177,9 +206,9 @@ jobs:
           esac
 
   server:
-    needs: scope
+    needs: [linux-route, scope]
     if: needs.scope.outputs.server == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 15
     services:
       mysql:
@@ -201,7 +230,7 @@ jobs:
         with:
           go-version: "1.26.12"
           cache-dependency-path: server/go.sum
-      - run: sudo apt-get update && sudo apt-get install -y mysql-client
+      - run: command -v mysql >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y mysql-client)
       - run: test -z "$(gofmt -l *.go cmd/vapid/*.go)"
         working-directory: server
       - run: go test -race -count=1 -v ./... && go vet ./... && go build -trimpath -o "$RUNNER_TEMP/hongshu" .
@@ -214,7 +243,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: "22"}
       - run: npm ci --prefix web
-      - run: web/node_modules/.bin/playwright install --with-deps chromium
+      - run: web/node_modules/.bin/playwright install ${{ runner.environment != 'self-hosted' && '--with-deps' || '' }} chromium
       - run: WEB_BUILD_DIR="$RUNNER_TEMP/hongshu-web" npm --prefix web run build
       - run: PLAYWRIGHT_MODULE="$GITHUB_WORKSPACE/web/node_modules/playwright" HONGSHU_BINARY="$RUNNER_TEMP/hongshu" node scripts/browser-smoke.cjs
         env:
@@ -224,9 +253,9 @@ jobs:
         run: PLAYWRIGHT_MODULE="$GITHUB_WORKSPACE/web/node_modules/playwright" WEB_BUILD_DIR="$RUNNER_TEMP/hongshu-web" node scripts/local-contacts-smoke.cjs
 
   web:
-    needs: scope
+    needs: [linux-route, scope]
     if: needs.scope.outputs.web == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -238,7 +267,7 @@ jobs:
       - name: Install isolated PWA browser test runtime
         run: |
           npm ci
-          ./node_modules/.bin/playwright install --with-deps chromium
+          ./node_modules/.bin/playwright install ${{ runner.environment != 'self-hosted' && '--with-deps' || '' }} chromium
         working-directory: web
       - name: Verify install assets, adaptive layout and actual Service Worker lifecycle
         run: node scripts/pwa-browser-smoke.cjs
@@ -248,9 +277,9 @@ jobs:
 
   container:
     name: container image build
-    needs: scope
+    needs: [linux-route, scope]
     if: needs.scope.outputs.container == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -271,9 +300,9 @@ jobs:
 
   android-build:
     name: android-build
-    needs: scope
+    needs: [linux-route, scope]
     if: needs.scope.outputs.android == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -308,9 +337,9 @@ jobs:
 
   android:
     name: android (${{ matrix.api-level }})
-    needs: [scope, android-build]
+    needs: [linux-route, scope, android-build]
     if: needs.scope.outputs.android == 'true' && needs.android-build.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.linux-route.outputs.runner) }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -335,6 +364,7 @@ jobs:
           packages: platform-tools
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Enable hardware acceleration for the isolated test emulator
+        if: runner.environment != 'self-hosted'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
